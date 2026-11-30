@@ -30,6 +30,7 @@ import type {
   HelloResult,
   FolderOpenResult,
   FolderResumeResult,
+  FolderGitState,
   ModelCurrent,
   ModelOptions,
   ReplyRef,
@@ -64,6 +65,8 @@ import type {
   PlanItem,
   Msg,
   LostTurn,
+  BotIncoming,
+  ProcessDone,
 } from "../lib/protocol";
 import type { AgentRunSummary, CliAgent, NodePr, RunDetail } from "../lib/runs";
 import { firstWords, hideSplitBlocks, threadEvent, threadKey, type ThreadOps, type ThreadRow } from "../threads/types";
@@ -91,6 +94,12 @@ export interface Step {
   diff?: DiffFile[];
   /** Read back from a record with no later timestamp (a child's session): its length is unknown, none is shown. */
   untimed?: boolean;
+  /** A failed step's reason (rule 57): the end of its result, masked and clipped by the bridge; in memory only.
+   *  `errorCut`: earlier text was left out. */
+  error?: string;
+  errorCut?: boolean;
+  /** The step's `error` was dropped: only the newest ERRORS_KEPT failed steps of a chat keep theirs. */
+  errorDropped?: boolean;
 }
 
 export interface Turn {
@@ -301,7 +310,8 @@ export type SystemItem = { kind: "system"; id: string; ts: number; text: string 
 /** "→ thread: <title>" under a main-chat answer: the bot opened `thread` (or the person sent a message there). */
 export type ThreadLinkItem = { kind: "threadLink"; id: string; ts: number; bot: string; thread: string; title: string };
 /** "Send this to <title>?" under a main-chat answer whose bot thought the person's message belongs in `thread`.
- *  `text` is that message; nothing is sent until Send there. `done`: what the person chose. */
+ *  `text` is that message; nothing is sent until Send there. `done`: what the person chose. `error`: the send was
+ *  refused; `openError`: the thread could not be opened first, so nothing was sent (Send there tries again). */
 export type ThreadRouteItem = {
   kind: "threadRoute";
   id: string;
@@ -312,7 +322,50 @@ export type ThreadRouteItem = {
   text: string;
   done?: "sent" | "kept";
   error?: string;
+  openError?: string;
 };
+/** A bot's message to a teammate (`message_agent`, BOUNDARY rule 59), as a card under its step: whom to (`target` as
+ *  the bot wrote it, `targetBot` the profile when it is one of this computer's bots), what it says and what it expects
+ *  back. `ack` is Hermes' status when the call returned (`queued`; `failed` when nothing was sent, with Hermes' short
+ *  `reason`; `ambiguous` when it may not have been delivered), `noWake` an ack after which no completion can wake the
+ *  sender, `failed` a step that ended in error, `result` the delivery's outcome once its wake came (or the history said
+ *  it; status "" when it came back in a shape the bridge does not read). */
+export type BotAskItem = {
+  kind: "botAsk";
+  id: string;
+  ts: number;
+  target: string;
+  targetBot?: string;
+  message: string;
+  expectsReply: boolean;
+  expecting?: string;
+  delivery?: string;
+  ack?: string;
+  reason?: string;
+  noWake?: boolean;
+  failed?: boolean;
+  result?: { status: string; reply?: string; reason?: string };
+};
+/** Where the wake of a bot's delivery came in (rule 59): one quiet line ("<Target> answered") before the bot's
+ *  follow-up answer, never the notification's text. */
+export type BotReplyItem = { kind: "botReply"; id: string; ts: number; delivery: string; status: string; target?: string; targetBot?: string };
+/** A teammate's message to this bot (rule 59): drawn as a message from that bot, never as the person's. */
+export type BotInItem = {
+  kind: "botIn";
+  id: string;
+  ts: number;
+  delivery: string;
+  fromName: string;
+  fromHandle: string;
+  fromBot?: string;
+  text: string;
+  expectsReply: boolean;
+  expecting?: string;
+};
+/** Background processes of the bot finished (rule 59): one quiet line, never a command or an output. */
+export type ProcessDoneItem = { kind: "processDone"; id: string; ts: number } & ProcessDone;
+const TEAMMATE_KINDS: ReadonlySet<ChatItem["kind"]> = new Set(["botAsk", "botReply", "botIn", "processDone"]);
+
 export type ChatItem =
   | MessageItem
   | ActivityItem
@@ -324,8 +377,122 @@ export type ChatItem =
   | SystemItem
   | BriefNoticeItem
   | ThreadLinkItem
-  | ThreadRouteItem;
+  | ThreadRouteItem
+  | BotAskItem
+  | BotReplyItem
+  | BotInItem
+  | ProcessDoneItem;
 export type TimelineItem = ChatItem;
+
+/** The chat key of the bot a teammate message names (`ref`, a profile as the bridge that read it knows it), when that
+ *  bot is in the sidebar's list of bots: a bot on another computer names its own computer's profiles, so they are
+ *  read under the same `<peer>:` as the chat (rule 31). null for a bot omher does not have. */
+export function teammateKey(bots: Bot[], chatBot: string, ref?: string): string | null {
+  if (!ref) return null;
+  const peer = bots.find((b) => b.name === chatBot)?.host?.peer;
+  const key = peer ? `${peer}:${ref}` : ref;
+  return bots.some((b) => b.name === key) ? key : null;
+}
+
+/** `uncertain`: it may not have been delivered; `partial`: some of the bots it was to did not get it; `noWake`: sent,
+ *  and no reply will come back to wake the sender; `back`: the wake came in a shape the bridge does not read (the bot's
+ *  own answer after it says how it went). */
+export type BotAskState = "sent" | "working" | "answered" | "failed" | "expired" | "uncertain" | "partial" | "noWake" | "back";
+/** Hermes' delivery statuses that mean the teammate had not answered when the wait ended (tools/bot_mode_dm_outcome.py). */
+const DELIVERY_NOT_YET = new Set(["queued", "claimed", "pending"]);
+/** How near the teammate's turn starts to the moment its chat took the message, for that turn to be the one answering it. */
+const ASK_TURN_SLACK_MS = 5_000;
+
+/** How a bot's message to a teammate stands: by its delivery's outcome once that came; failed when nothing was sent
+ *  or the call itself failed; uncertain when Hermes cannot say it was delivered; noWake when no reply can come back;
+ *  working while the teammate's own main chat (`target`, when omher has that bot) runs the turn that began when this
+ *  delivery reached it (never a later turn, such as one the person started there); sent until then. */
+export function botAskState(it: BotAskItem, target?: Chat): BotAskState {
+  if (it.result) {
+    const s = it.result.status;
+    return s === "settled" ? "answered" : s === "" ? "back" : s === "ambiguous" ? "uncertain" : DELIVERY_NOT_YET.has(s) ? "expired" : "failed";
+  }
+  // Hermes' word on the send first: a result that may have been delivered is also a failed step (it holds an `error`)
+  if (it.ack === "failed") return "failed";
+  if (it.ack === "ambiguous") return "uncertain";
+  if (it.ack === "partial") return "partial";
+  if (it.failed) return "failed";
+  if (it.noWake) return "noWake";
+  const reached = it.delivery ? target?.items.find((i): i is BotInItem => i.kind === "botIn" && i.delivery === it.delivery) : undefined;
+  if (reached && target?.turn && Math.abs(target.turn.startedAt - reached.ts * 1000) <= ASK_TURN_SLACK_MS) return "working";
+  return "sent";
+}
+
+/** A history row that is no message (rule 59) as its timeline item, or null when the bridge's row is not one. */
+function teammateItem(m: Msg): ChatItem | null {
+  if (m.kind === "bot_ask" && m.bot_ask) {
+    const a = m.bot_ask;
+    return {
+      kind: "botAsk",
+      id: m.id,
+      ts: m.ts,
+      target: a.target,
+      ...(a.target_bot ? { targetBot: a.target_bot } : {}),
+      message: a.message,
+      expectsReply: a.expects_reply !== false,
+      ...(a.expecting ? { expecting: a.expecting } : {}),
+      ...(a.delivery_id ? { delivery: a.delivery_id } : {}),
+      ...(a.status && !a.final ? { ack: a.status } : {}),
+      ...(a.reason && !a.final ? { reason: a.reason } : {}),
+      ...(a.wake === false ? { noWake: true } : {}),
+      ...(a.final ? { result: { status: a.status ?? "", ...(a.reply ? { reply: a.reply } : {}), ...(a.reason ? { reason: a.reason } : {}) } } : {}),
+    };
+  }
+  if (m.kind === "bot_reply" && m.bot_reply) {
+    const r = m.bot_reply;
+    return {
+      kind: "botReply",
+      id: m.id,
+      ts: m.ts,
+      delivery: r.delivery_id,
+      status: r.status,
+      ...(r.target ? { target: r.target } : {}),
+      ...(r.target_bot ? { targetBot: r.target_bot } : {}),
+    };
+  }
+  if (m.kind === "bot_in" && m.bot_in) return botInItem(m.id, m.ts, m.bot_in);
+  if (m.kind === "process_done" && m.process_done) return processDoneItem(m.id, m.ts, m.process_done);
+  return null;
+}
+
+function processDoneItem(id: string, ts: number, d: ProcessDone): ProcessDoneItem {
+  return {
+    kind: "processDone",
+    id,
+    ts,
+    state: d.state,
+    ...(typeof d.exit === "number" ? { exit: d.exit } : {}),
+    ...(d.subagent ? { subagent: true } : {}),
+    ...(typeof d.count === "number" && d.count > 1 ? { count: d.count, failed: typeof d.failed === "number" ? d.failed : 0 } : {}),
+  };
+}
+
+function botInItem(id: string, ts: number, b: BotIncoming): BotInItem {
+  return {
+    kind: "botIn",
+    id,
+    ts,
+    delivery: b.delivery_id,
+    fromName: b.from_name,
+    fromHandle: b.from_handle,
+    ...(b.from_bot ? { fromBot: b.from_bot } : {}),
+    text: b.text,
+    expectsReply: b.expects_reply !== false,
+    ...(b.expecting ? { expecting: b.expecting } : {}),
+  };
+}
+
+/** `item` at the running answer's place (answerSlot), unless the chat already has an item of that id. */
+function withItemAtSlot(c: Chat, item: ChatItem): Chat {
+  if (c.items.some((i) => i.id === item.id)) return c;
+  const slot = answerSlot(c);
+  return withItems(c, [...c.items.slice(0, slot), item, ...c.items.slice(slot)]);
+}
 
 export interface Chat {
   /** user / assistant / activity / approval / clarify / routine rows in arrival order. */
@@ -474,6 +641,7 @@ const VERBS: Record<string, Key> = {
   skill_view: "live.usingSkill",
   skill_use: "live.usingSkill",
   browser_cdp: "live.br.cdp",
+  message_agent: "live.messaging",
 };
 
 /** "<Verb> <detail>" for a tool call, the verb in the current language; unknown tools keep their own name. A
@@ -497,6 +665,21 @@ export const PENDING_TURN_MS = 15_000;
 /** Steer errors that are a clear refusal (the gateway answered no): the row is sent normally after the turn. Any
  *  other error (disconnected, bot_offline, timeout, internal) leaves it unknown: Hermes may have taken it. */
 const STEER_REFUSED = new Set(["gateway_error", "bad_request"]);
+/** A chat.steer with no reply after this long: unknown (Hermes may have taken it), the person decides. */
+export const STEER_REPLY_MS = 8_000;
+/** A message held behind a turn that has said nothing for this long: the chat is read again (its turn.end may have
+ *  been lost); when Hermes runs nothing there, the turn ends here and the message goes out. Only while one is held;
+ *  each read that finds the turn still running doubles the wait (a long quiet tool call), up to TURN_QUIET_MAX_MS. */
+export const TURN_QUIET_MS = 3_000;
+export const TURN_QUIET_MAX_MS = 60_000;
+/** A read of a chat or a thread (chat.open / thread.open) with no reply after this long is given up: the chat may be
+ *  read again and the given-up read's late reply is dropped. Longer than the bridge's own gateway call limit (Hermes'
+ *  client gives up an RPC after 30 s), so every answer Hermes can still give arrives before it and is used, and a
+ *  second open of the same thread is never sent while the first one may still run in Hermes. Only a reply that is truly
+ *  lost (the socket stayed up, the answer never came) reaches it. */
+export const CHAT_READ_MS = 35_000;
+/** The line a chat that was never read shows when its read is given up (click it again to retry). */
+const READ_LOST = "no answer from Hermes";
 /** How much of a turn's thinking text is kept (the start; the rest is dropped, never shown cut mid-word). */
 export const THINKING_MAX = 20_000;
 
@@ -849,6 +1032,33 @@ function lateStepEnd(chat: Chat, ev: EventOf<"tool.end">, now: number): Chat {
   }));
 }
 
+/** How many failed steps of one chat keep their error text (rule 57), the newest each time. Each is at most 16 KB
+ *  (the bridge's STEP_ERROR_BYTES), so one chat holds at most 20 × 16 KB = 320 KB of it however long it runs: enough
+ *  for the last few turns that went wrong (a turn that fails rarely fails more than a handful of steps), while an
+ *  older step says its text is no longer kept. */
+export const ERRORS_KEPT = 20;
+
+/** The chat with `error` dropped from every failed step but the newest ERRORS_KEPT (in item order, then step order);
+ *  a step that lost it is marked `errorDropped`. */
+export function keptErrors(chat: Chat): Chat {
+  const failed: [string, string][] = [];
+  for (const i of chat.items) if (i.kind === "activity") for (const s of i.turn.steps) if (s.error !== undefined) failed.push([i.id, s.id]);
+  if (failed.length <= ERRORS_KEPT) return chat;
+  const drop = new Map<string, Set<string>>();
+  for (const [turn, step] of failed.slice(0, failed.length - ERRORS_KEPT)) drop.set(turn, (drop.get(turn) ?? new Set()).add(step));
+  let next = chat;
+  for (const [turn, ids] of drop)
+    next = patchTurnById(next, turn, (t) => ({
+      ...t,
+      steps: t.steps.map((s) => (ids.has(s.id) ? (({ error: _e, errorCut: _c, ...rest }) => ({ ...rest, errorDropped: true }))(s) : s)),
+    }));
+  return next;
+}
+
+/** A failed step's reason as its end gave it (rule 57): text only, on a failed step only. */
+const stepError = (ev: EventOf<"tool.end">): Pick<Step, "error" | "errorCut"> =>
+  !ev.ok && typeof ev.error === "string" && ev.error.trim() ? { error: ev.error, ...(ev.error_cut === true ? { errorCut: true } : {}) } : {};
+
 function touchChat(state: AppState, bot: string, fn: (c: Chat) => Chat): AppState {
   const chat = state.chats[bot] ?? emptyChat();
   return { ...state, chats: { ...state.chats, [bot]: fn(chat) } };
@@ -905,7 +1115,10 @@ const SOURCE_NAMES: Record<string, string> = { slack: "Slack", discord: "Discord
 
 /** `since`: when the chat.open request went out. A turn that started or ended after that is newer than the reply's
  *  `running`, which then changes nothing: the live events are the truth for it. */
-function applyOpened(chat: Chat, res: ChatOpenResult, now: number, bot: string, since = Infinity): Chat {
+function applyOpened(chat: Chat, opened: ChatOpenResult, now: number, bot: string, since = Infinity): Chat {
+  // rows that are no message (rule 59: a teammate card, its reply line, a teammate's message, a finished process)
+  // take their place among the messages and nothing else below reads them
+  const res = opened.messages.some((m) => m.kind) ? { ...opened, messages: opened.messages.filter((m) => !m.kind) } : opened;
   const server: MessageItem[] = res.messages.map((m) => ({
     kind: m.role,
     id: m.id,
@@ -927,11 +1140,24 @@ function applyOpened(chat: Chat, res: ChatOpenResult, now: number, bot: string, 
   const lastUser = [...server].reverse().find((m) => m.kind === "user" && !m.waiting);
   if (res.running && lastUser && lastUser.readAt === undefined) lastUser.readAt = 0;
   const ids = new Set(server.map((m) => m.id));
+  const teammates = new Map<string, ChatItem>();
+  for (const m of opened.messages) {
+    const it = m.kind ? teammateItem(m) : null;
+    if (it) teammates.set(m.id, it);
+  }
+  let k = 0;
+  const serverAll: ChatItem[] = opened.messages.flatMap((m): ChatItem[] => {
+    if (!m.kind) return [server[k++]];
+    const it = teammates.get(m.id);
+    return it ? [it] : [];
+  });
   // the transcript's last row: a row still in Hermes' queue (`waiting`) is not part of it and says nothing about
   // which local rows the transcript already holds
   const transcript = server.filter((m) => !(m.kind === "user" && m.waiting));
   const lastServerTs = transcript.length ? transcript[transcript.length - 1].ts : 0;
   const keep = chat.items.filter((i) => {
+    // what the live events drew of a teammate message (rule 59): the history's copy replaces it, and what it covers
+    if (TEAMMATE_KINDS.has(i.kind)) return !teammates.has(i.id) && i.ts >= lastServerTs;
     if (i.kind !== "user" && i.kind !== "assistant") return true;
     if (i.kind === "user" && i.held) return true; // never sent: no server row can be its twin
     if (ids.has(i.id)) {
@@ -962,7 +1188,7 @@ function applyOpened(chat: Chat, res: ChatOpenResult, now: number, bot: string, 
     return i.ts >= lastServerTs;
   });
   let next: Chat = {
-    ...withItems(chat, mergeByTs(server, keep)),
+    ...withItems(chat, mergeByTs(serverAll, keep)),
     model: res.model,
     provider: res.provider,
     reasoning: res.reasoning,
@@ -1085,7 +1311,7 @@ export type Action =
   /** A link line or a route card under the main-chat answer `message` of `bot` (once per id). */
   | { type: "thread.note"; bot: string; message: string; item: ThreadLinkItem | ThreadRouteItem }
   /** The person answered a route card. */
-  | { type: "thread.routed"; bot: string; id: string; done?: "sent" | "kept"; error?: string };
+  | { type: "thread.routed"; bot: string; id: string; done?: "sent" | "kept"; error?: string; openError?: string };
 
 // ---- chats that are not a bot's main chat ------------------------------------------------------
 //
@@ -1223,7 +1449,22 @@ function reduceEvent(state: AppState, ev: BridgeEvent, now: number): AppState {
         // an ask is a tool call too, and the words just before it are what the person has to read to answer:
         // keep them before the cut takes them (they show right above the card, see clarify.request)
         const ask = ev.name === "clarify";
-        return patchTurn(c, (t) => ({
+        // a message to a teammate (rule 59): its card goes under the step, where the turn's answer will land
+        const a = ev.bot_ask;
+        const card: BotAskItem | null =
+          a && typeof a.target === "string" && typeof a.message === "string"
+            ? {
+                kind: "botAsk",
+                id: `botask-${ev.tool_id}`,
+                ts: now / 1000,
+                target: a.target,
+                ...(a.target_bot ? { targetBot: a.target_bot } : {}),
+                message: a.message,
+                expectsReply: a.expects_reply !== false,
+                ...(a.expecting ? { expecting: a.expecting } : {}),
+              }
+            : null;
+        const stepped = patchTurn(c, (t) => ({
           ...t,
           status: activityText(ev.name, ev.detail, ev.action),
           ...(ask ? { askNote: hideSplitBlocks(t.streaming.slice(t.cut ?? 0).trim()) } : {}),
@@ -1241,18 +1482,73 @@ function reduceEvent(state: AppState, ev: BridgeEvent, now: number): AppState {
             },
           ],
         }));
+        return card && stepped.turn ? withItemAtSlot(stepped, card) : stepped;
       });
     case "tool.end":
       // a tool step ended: Hermes hands what was steered in to the model with its result
       return touchChat(state, bot, (c0) => {
         const c = c0.steeredUnread ? consumeSteers({ ...c0, steeredUnread: undefined }, c0.steeredUnread) : c0;
-        return c.turn?.steps.some((s) => s.id === ev.tool_id)
-          ? patchTurn(c, (t) => ({
-              ...t,
-              steps: t.steps.map((s) => (s.id === ev.tool_id ? { ...s, endedAt: now, ok: ev.ok } : s)),
-            }))
-          : lateStepEnd(c, ev, now);
+        // a teammate card's call that ended in error (rule 59)
+        const id = `botask-${ev.tool_id}`;
+        const marked = (x: Chat) =>
+          ev.ok || !x.items.some((i) => i.id === id) ? x : withItems(x, x.items.map((i) => (i.kind === "botAsk" && i.id === id ? { ...i, failed: true } : i)));
+        if (!c.turn?.steps.some((s) => s.id === ev.tool_id)) return marked(lateStepEnd(c, ev, now));
+        const err = stepError(ev);
+        const next = marked(
+          patchTurn(c, (t) => ({
+            ...t,
+            steps: t.steps.map((s) => (s.id === ev.tool_id ? { ...s, endedAt: now, ok: ev.ok, ...err } : s)),
+          })),
+        );
+        return err.error ? keptErrors(next) : next;
       });
+    case "bot.sent":
+      // a teammate card's call returned (rule 59): its delivery's id and Hermes' word on it
+      return touchChat(state, bot, (c) => {
+        const id = `botask-${ev.tool_id}`;
+        if (!c.items.some((i) => i.id === id)) return c;
+        return withItems(
+          c,
+          c.items.map((i) =>
+            i.kind === "botAsk" && i.id === id
+              ? { ...i, ...(ev.id ? { delivery: ev.id } : {}), ...(ev.status ? { ack: ev.status } : {}), ...(ev.reason ? { reason: ev.reason } : {}), ...(ev.wake === false ? { noWake: true } : {}) }
+              : i,
+          ),
+        );
+      });
+    case "bot.reply":
+      // a bot's message to a teammate came back (rule 59): its card takes the outcome, and where the wake came in a
+      // quiet line says so; the turn it wakes starts right after
+      return touchChat(state, bot, (c) => {
+        const result = { status: ev.status, ...(ev.reply ? { reply: ev.reply } : {}), ...(ev.reason ? { reason: ev.reason } : {}) };
+        const card = c.items.find((i): i is BotAskItem => i.kind === "botAsk" && i.delivery === ev.delivery_id);
+        // the first word on a delivery stands (the bridge sends one; a replayed frame changes nothing)
+        const answered = card && !card.result ? withItems(c, c.items.map((i) => (i === card ? { ...card, result } : i))) : c;
+        const line: BotReplyItem = {
+          kind: "botReply",
+          id: `botreply-${ev.delivery_id}`,
+          ts: now / 1000,
+          delivery: ev.delivery_id,
+          status: ev.status,
+          ...(card ? { target: card.target, ...(card.targetBot ? { targetBot: card.targetBot } : {}) } : {}),
+        };
+        return withItemAtSlot(answered, line);
+      });
+    case "bot.incoming":
+      // a teammate's message reached this bot (rule 59): a message from that bot, before the turn that answers it; sent
+      // again with `from_bot` once the sending bot's own ack proves it, which only names the bot on the one drawn
+      return touchChat(state, bot, (c) => {
+        if (typeof ev.delivery_id !== "string" || typeof ev.text !== "string") return c;
+        const id = `botin-${ev.delivery_id}${ev.retry ? "-retry" : ""}`;
+        const drawn = c.items.find((i): i is BotInItem => i.kind === "botIn" && i.id === id);
+        if (!drawn) return withItemAtSlot(c, botInItem(id, now / 1000, ev));
+        return ev.from_bot && !drawn.fromBot ? withItems(c, c.items.map((i) => (i === drawn ? { ...drawn, fromBot: ev.from_bot } : i))) : c;
+      });
+    case "process.done":
+      // another background process of the bot finished (rule 59): one quiet line before the turn it wakes
+      return touchChat(state, bot, (c) =>
+        withItemAtSlot(c, processDoneItem(typeof ev.id === "string" && ev.id ? ev.id : `procdone-${now}-${c.items.length}`, now / 1000, ev)),
+      );
     case "tool.shot": {
       // only a step of the turn running in this chat; the bytes stay in memory (rule 53)
       const c = state.chats[bot];
@@ -1377,6 +1673,9 @@ function reduceEvent(state: AppState, ev: BridgeEvent, now: number): AppState {
         if (ev.outcome === "done" && c.turn && c.steerAck) base = ackSteer(base, c.turn.streaming.slice(c.steerAck.from));
         // stopped before the turn read what was steered in: Hermes dropped it, so it says so and waits for Send / Delete
         if (ev.outcome === "interrupted" && c.steeredUnread?.length) base = unsteer(base, c.steeredUnread);
+        // the turn ended with a steer still unanswered: there is no answer left for it to join, so it reads as held
+        // (its ↵ mark, busy) until the reply, or the steer's deadline, says what became of it
+        if (c.steering) base = withItems(base, base.items.map((i) => (i.kind === "user" && i.id === c.steering && i.autoSteer ? (({ autoSteer: _a, ...m }) => m)(i) : i)));
         return { ...endTurn(base, now, ev.outcome, ev.error), early: null, pendingTurn: null, steeredUnread: undefined, steerAck: null };
       });
     case "bot.status":
@@ -1545,7 +1844,7 @@ export function reduce(state: AppState, a: Action): AppState {
       return touchChat(state, a.bot, (c) =>
         withItems(
           c,
-          c.items.map((i) => (i.kind === "threadRoute" && i.id === a.id ? { ...i, done: a.done, error: a.error } : i)),
+          c.items.map((i) => (i.kind === "threadRoute" && i.id === a.id ? { ...i, done: a.done, error: a.error, openError: a.openError } : i)),
         ),
       );
     case "thread.gone": {
@@ -2233,9 +2532,12 @@ export interface Actions {
   threadPrs(bot: string, thread: string, fresh: boolean): Promise<ThreadOps["thread.prs"]["result"]>;
   runsCli(params?: { agent?: CliAgent; cwd?: string; since?: number }): Promise<{ runs: AgentRunSummary[] }>;
   /** A SESSIONS chat's title from the agent's own session files (`cli.title`). */
-  cliTitle(agent: "claude" | "codex", session: string, cwd?: string): Promise<{ title: string }>;
+  cliTitle(agent: "claude" | "codex", session: string, cwd?: string): Promise<{ title: string; model?: string; started?: number }>;
   /** Subscription usage meters (sidebar); the meter keeps its own copy. */
   usage(): Promise<{ providers: UsageProvider[] }>;
+  /** TERMINALS folder headers' git state (rule 62, folderGit.ts): the stamps of `folders`, then one folder's read. */
+  gitStamps(folders: string[]): Promise<{ stamps: Record<string, string | null> }>;
+  gitStatus(folder: string): Promise<{ state: FolderGitState | null; later?: boolean }>;
   /** Settings › Accounts (the page keeps its own copy). */
   accounts(): Promise<{ groups: AccountGroup[] }>;
   addAccount(cli: AccountCli, label: string): Promise<{ id: string; dir: string }>;
@@ -2399,6 +2701,8 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       if (threadGone(bot)) continue;
       const id = queueReady(state, bot);
       if (id && !flushing.has(bot)) void sendHeld(bot, id);
+      // a message now held behind a turn (any path: typed, files, put back by Send now or a refused steer)
+      if (waitsOnRead(state.chats[bot]) && !quietFor.has(bot)) watchTurn(bot);
     }
   };
   const sendHeld = async (bot: string, id: string) => {
@@ -2489,7 +2793,86 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
     const steer = !!c?.turn && !c.stale && !p.files?.length && !p.reply_to && !p.wire.trimStart().startsWith("/") && ahead;
     dispatch({ ...row, held: true, ...(steer ? { steer } : {}) });
     steerNext(key);
+    rereadStale(key);
     return true;
+  };
+  /** Per chat: the re-read in flight (one at a time; a second ask joins it) and the number of the newest one started. */
+  const reading = new Map<string, { job: Promise<void>; n: number }>();
+  const newestRead = new Map<string, number>();
+  let reads = 0;
+  /** Reads chat `key` again (chat.open, or the thread reads for a thread): the quiet watch, a held message on a stale
+   *  chat, a reconnect and a restart all come here, so one read per chat is in flight and a second ask joins it. A
+   *  read with no reply after CHAT_READ_MS is given up (rejects `timeout`) and frees the chat for the next read; its
+   *  late reply is dropped when a newer read of the chat has started. */
+  const readChat = (key: string): Promise<void> => {
+    const on = reading.get(key);
+    if (on) return on.job;
+    const n = ++reads;
+    newestRead.set(key, n);
+    const work = key.startsWith("fold:") ? rereadThreads(chatTarget(key, botNames(state)).bot) : loadChat(key, () => newestRead.get(key) === n);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const job = new Promise<void>((resolve, reject) => {
+      timer = setTimeout(() => {
+        // given up: its late reply (or error) must not land in the chat any more, even before the next read starts
+        if (newestRead.get(key) === n) {
+          newestRead.delete(key);
+          // a chat never read would say "Loading…" for good: it says why, and a click reads it again
+          if (!key.startsWith("fold:") && !state.chats[key]?.loaded) dispatch({ type: "chat.failed", bot: key, message: READ_LOST });
+        }
+        reject({ code: "timeout", message: READ_LOST });
+      }, CHAT_READ_MS);
+      work.then(resolve, reject);
+    }).finally(() => {
+      clearTimeout(timer);
+      if (reading.get(key)?.n === n) reading.delete(key);
+    });
+    reading.set(key, { job, n });
+    return job;
+  };
+  /** readChat for a loaded chat while the bridge is up, then `then`. False when no read started (not loaded, the
+   *  bridge is down, or one is already in flight). */
+  const reread = (key: string, then?: () => void): boolean => {
+    if (!state.chats[key]?.loaded || state.conn !== "open" || reading.has(key)) return false;
+    void readChat(key)
+      .catch(() => {})
+      .finally(() => then?.());
+    return true;
+  };
+  /** A chat still unread since the bridge came back (`stale`) holds every message on that read. The reconnect's own
+   *  re-read can be lost (its bots.list fails when the link flaps again on wake) and nothing else asks: a message
+   *  typed there would wait for good. So the message reads the chat again itself; once read, it goes out. */
+  const rereadStale = (key: string) => {
+    if (state.chats[key]?.stale) reread(key);
+  };
+  /** A chat holding a message that only a read can release: behind a turn, or on a chat unread since a reconnect. */
+  const waitsOnRead = (c: Chat | undefined) => !!c?.queue?.length && (!!c.turn || !!c.stale);
+  /** Per chat: the timer of a turn that holds a message and has gone quiet, and how long it waits. */
+  const quiet = new Map<string, ReturnType<typeof setTimeout>>();
+  const quietFor = new Map<string, number>();
+  /** A message held behind a turn waits for that turn's end, and one held on a stale chat for its re-read. When the
+   *  end is lost (the socket stayed up, the event did not come) or the reconnect's re-read is lost, nothing else would
+   *  ever send it: after TURN_QUIET_MS with no event for the chat it is read again, and Hermes' `running` decides
+   *  (idle: the turn ends here and the queue flushes; running: wait again). Armed only while something is held there;
+   *  every event of that chat starts the wait over at its shortest. */
+  const watchTurn = (key: string, wait = TURN_QUIET_MS) => {
+    clearTimeout(quiet.get(key));
+    quiet.delete(key);
+    quietFor.delete(key);
+    const c = state.chats[key];
+    if (!waitsOnRead(c)) return;
+    quietFor.set(key, wait);
+    quiet.set(
+      key,
+      setTimeout(() => {
+        quiet.delete(key);
+        const c = state.chats[key];
+        const next = Math.min(wait * 2, TURN_QUIET_MAX_MS);
+        // no read now (the bridge is down, or one is running): wait again; the reconnect's own re-read may settle it
+        if (waitsOnRead(c)) {
+          if (!reread(key, () => watchTurn(key, next))) watchTurn(key, next);
+        } else quietFor.delete(key);
+      }, wait),
+    );
   };
   /** The queue head of `key`, when it is a message being steered in and nothing is steering: steer it now. */
   const steerNext = (key: string) => {
@@ -2515,16 +2898,18 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
     dispatch({ type: "watch.missed", bot, count: rows.length });
     opts.onWatchMissed?.(bot, rows, state);
   };
-  const loadChat = async (bot: string) => {
+  /** `current`: false once a newer read of the chat has started (readChat), and then this read's answer is dropped. */
+  const loadChat = async (bot: string, current: () => boolean = () => true) => {
     let res: ChatOpenResult;
     const since = now();
     try {
       res = await bridge.request("chat.open", { bot });
     } catch (e) {
       // Without this the chat stays unloaded and the timeline shows "Loading…" forever (bot offline).
-      dispatch({ type: "chat.failed", bot, message: errText(e) });
+      if (current()) dispatch({ type: "chat.failed", bot, message: errText(e) });
       throw e;
     }
+    if (!current()) return;
     catchUpWatch(bot, res.messages);
     dispatch({ type: "chat.opened", bot, res, now: now(), since });
   };
@@ -2664,7 +3049,7 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       const staleThreads = new Set(
         Object.entries(state.chats).filter(([n, c]) => c.stale && c.loaded && n.startsWith("fold:")).map(([n]) => chatTarget(n, names).bot),
       );
-      await Promise.allSettled([...stale.map(loadChat), ...[...staleThreads].filter((b) => names.has(b)).map(rereadThreads)]);
+      await Promise.allSettled([...stale.map(readChat), ...[...staleThreads].filter((b) => names.has(b)).map(rereadThreads)]);
       // a profile that appeared since: ask it too (only new names, so a bots.update storm asks nobody twice)
       await Promise.allSettled(
         selectUnlisted(state).filter((b) => !before.has(b.name) && !state.chats[b.name]?.loaded).map((b) => peekAsks(b.name)),
@@ -2688,7 +3073,8 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
     const loaded = Object.entries(state.chats).filter(([n, c]) => c.loaded && names.has(n)).map(([n]) => n);
     const threaded = Object.keys(state.threads).filter((n) => names.has(n));
     await Promise.allSettled([
-      ...loaded.map(loadChat),
+      // through readChat: a chat the quiet watch is already reading is not read twice
+      ...loaded.map(readChat),
       ...threaded.map(rereadThreads),
       ...peekUnlisted(),
       loadElsewhere(),
@@ -2734,11 +3120,34 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
   /** A thread's open (thread.open) in flight, per chat key: a click while the automatic open runs waits for it,
    *  never a second open (two session.resume of one thread at once). */
   const threadOpens = new Map<string, Promise<void>>();
+  /** Per thread chat: the number of the open whose answer still counts (a given-up open's late answer is dropped). */
+  const threadOpenGen = new Map<string, number>();
+  let threadOpenSeq = 0;
   const openOnce = (bot: string, thread: string): Promise<void> => {
     const key = threadKey(bot, thread);
     let run = threadOpens.get(key);
     if (!run) {
-      run = loadThread(bot, thread).finally(() => threadOpens.delete(key));
+      // an open with no answer after CHAT_READ_MS is given up like a chat read: it frees the thread for the next
+      // open (the quiet watch, a reconnect or a click ask again) and its late answer is dropped
+      const n = ++threadOpenSeq;
+      threadOpenGen.set(key, n);
+      const current = () => threadOpenGen.get(key) === n;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const job: Promise<void> = new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          if (current()) {
+            threadOpenGen.delete(key);
+            // a thread never read would say "Loading…" for good: it says why, and a click opens it again
+            if (!state.chats[key]?.loaded) dispatch({ type: "chat.failed", bot: key, message: READ_LOST });
+          }
+          resolve();
+        }, CHAT_READ_MS);
+        loadThread(bot, thread, current).then(resolve, resolve);
+      }).finally(() => {
+        clearTimeout(timer);
+        if (threadOpens.get(key) === job) threadOpens.delete(key);
+      });
+      run = job;
       threadOpens.set(key, run);
     }
     return run;
@@ -2767,17 +3176,19 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       /* an offline bot, or a bridge without threads: the bot row shows none */
     }
   };
-  const loadThread = async (bot: string, thread: string) => {
+  /** `current`: false once this open was given up (openOnce), and then its answer is dropped. */
+  const loadThread = async (bot: string, thread: string, current: () => boolean = () => true) => {
     const key = threadRoute(bot, thread);
     const since = now();
     try {
       const res = await threadReq("thread.open", { bot, thread });
+      if (!current()) return;
       dispatch({ type: "chat.opened", bot: key, res: { ...res, session_id: res.thread }, now: now(), since });
       // the folder the open thread runs in (a restored row may have listed none): the terminal's next tab starts there
       const row = (state.threads[bot] ?? []).find((r) => r.thread === thread);
       if (row && res.cwd && res.cwd !== row.cwd) dispatch({ type: "thread.upsert", bot, row: { ...row, cwd: res.cwd } });
     } catch (e) {
-      dispatch({ type: "chat.failed", bot: key, message: errText(e) });
+      if (current()) dispatch({ type: "chat.failed", bot: key, message: errText(e) });
     }
   };
   /** The thread a `session`-tagged event belongs to, when it is one of the bot's threads. */
@@ -2801,6 +3212,8 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       return null;
     }
   };
+  // a route card's Send there in flight, per card (`<bot>:<card id>`): a second press while it opens or sends does nothing
+  const routing = new Set<string>();
   // a thread create out per bot (see newThread)
   const newThreads = new Map<string, Promise<string | null>>();
   // A thread action that failed says so where the person acted: the open chat of that bot (its main chat or the open
@@ -2834,6 +3247,8 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
         for (const fn of [...eventFns]) fn(ev);
         if (ev.event === "elsewhere.update") void loadElsewhere(ev.bot);
         if (ev.event === "turn.end") pruneHeld(ev.session ? folderKey(ev.bot, ev.session) : ev.bot);
+        // the chat's turn spoke: a message held behind it waits the full quiet time again
+        if (quietFor.has(ev.session ? folderKey(ev.bot, ev.session) : ev.bot)) watchTurn(ev.session ? folderKey(ev.bot, ev.session) : ev.bot);
         // After a turn the person pointed at a thread, re-read the places so the bot's new reply shows there.
         if (ev.event === "turn.end" && lastUserReplied(state, ev.bot)) void loadElsewhere(ev.bot);
         if (ev.event === "routine.ran") void loadRoutines(ev.bot);
@@ -2881,7 +3296,7 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
         // a restarted bot is attached again: its chat re-reads itself, as after a reconnect; a bot outside the list
         // is asked again, because the restart dropped the bridge's link to its Bot Chat
         if (ev.event === "bot.restarted" && ev.ok) {
-          if (state.chats[ev.bot]?.loaded) void loadChat(ev.bot).catch(() => {});
+          if (state.chats[ev.bot]?.loaded) void readChat(ev.bot).catch(() => {});
           else if (selectUnlisted(state).some((b) => b.name === ev.bot)) void peekAsks(ev.bot);
           // its threads that were read are read again too (a turn lost in the restart shows there as well)
           if (state.threads[ev.bot]) void rereadThreads(ev.bot);
@@ -3041,6 +3456,13 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       dispatch({ type: "queue.steering", bot, id });
       let ok = false;
       let unknown = false;
+      // a reply that never comes (lost on a socket that stayed up) must not keep it steering for good: past the
+      // deadline it is unknown, as a timeout is (the person decides); a reply after that changes nothing
+      let late = false;
+      const deadline = setTimeout(() => {
+        late = true;
+        dispatch({ type: "queue.steered", bot, id, ok: false, now: now(), unknown: true });
+      }, STEER_REPLY_MS);
       try {
         const status = (await bridge.request("chat.steer", { ...chatTarget(bot, botNames(state)), text: p.wire })).status;
         ok = status === "queued";
@@ -3051,6 +3473,8 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
         // offline, a timeout) may mean Hermes took it: never sent again on its own, the person decides
         unknown = !STEER_REFUSED.has((e as { code?: string } | null)?.code ?? "");
       }
+      clearTimeout(deadline);
+      if (late) return;
       dispatch({ type: "queue.steered", bot, id, ok, now: now(), ...(unknown ? { unknown } : {}) });
       // a message typed while this one was steering: steered next, in order
       if (ok) steerNext(bot);
@@ -3349,6 +3773,8 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
     runsCli: (params = {}) => bridge.request("runs.cli", params),
     cliTitle: (agent, session, cwd) => bridge.request("cli.title", { agent, session, ...(cwd ? { cwd } : {}) }),
     usage: () => bridge.request("usage.read", {}),
+    gitStamps: (folders) => bridge.request("term.git_stamps", { folders }),
+    gitStatus: (folder) => bridge.request("term.git_status", { folder }),
     accounts: () => bridge.request("accounts.list", {}),
     addAccount: (cli, label) => bridge.request("accounts.add", { cli, label }),
     async setActiveAccount(cli, id) {
@@ -3454,16 +3880,31 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       const card = state.chats[bot]?.items.find((i): i is ThreadRouteItem => i.kind === "threadRoute" && i.id === id);
       if (!card || card.done) return;
       if (choice === "keep") return dispatch({ type: "thread.routed", bot, id, done: "kept" });
-      const key = threadRoute(bot, card.thread);
-      const local = `local-${++localSeq}`;
+      const once = `${bot}:${id}`;
+      if (routing.has(once)) return;
+      routing.add(once);
       try {
-        await bridge.request("chat.send", { bot, session: card.thread, text: card.text });
-      } catch (e) {
-        return dispatch({ type: "thread.routed", bot, id, error: errText(e) });
+        const key = threadRoute(bot, card.thread);
+        // the bridge sends only to a thread connected in this run: one only listed in the sidebar (never opened since
+        // omher started) is opened first, as a click on its row opens it (#3280). No open, no send.
+        let c = state.chats[key];
+        if (!c?.loaded || c.openError) {
+          await openOnce(bot, card.thread);
+          c = state.chats[key];
+          if (!c?.loaded || c.openError) return dispatch({ type: "thread.routed", bot, id, openError: c?.openError || READ_LOST });
+        }
+        const local = `local-${++localSeq}`;
+        try {
+          await bridge.request("chat.send", { bot, session: card.thread, text: card.text });
+        } catch (e) {
+          return dispatch({ type: "thread.routed", bot, id, error: errText(e) });
+        }
+        dispatch({ type: "local.user", bot: key, id: local, text: card.text, now: now() });
+        dispatch({ type: "thread.routed", bot, id, done: "sent" });
+        dispatch({ type: "thread.note", bot, message: id, item: { kind: "threadLink", id: `${id}-link`, ts: now() / 1000, bot, thread: card.thread, title: card.title } });
+      } finally {
+        routing.delete(once);
       }
-      dispatch({ type: "local.user", bot: key, id: local, text: card.text, now: now() });
-      dispatch({ type: "thread.routed", bot, id, done: "sent" });
-      dispatch({ type: "thread.note", bot, message: id, item: { kind: "threadLink", id: `${id}-link`, ts: now() / 1000, bot, thread: card.thread, title: card.title } });
     },
   };
 

@@ -103,7 +103,7 @@ If Hermes runs on a server you reach over SSH, nothing needs to be installed on 
 press Check to see the server's bots, then Connect. omher saves `~/.omher/remote.json`, starts no local bridge or
 Python, and keeps one `ssh` link (the same one Remote machines uses) to that server's own omher bridge, reconnecting
 when it drops. Settings › General › Server has Change server and Use this computer, which deletes the file.
-Terminals stay this computer's own; handing a bot a folder here and remote machines are off. `BOUNDARY.md` rule 47.
+Terminals stay this computer's own, apart from a terminal opened on that server itself (rule 68); handing a bot a folder here and remote machines are off. `BOUNDARY.md` rule 47.
 
 ## Architecture
 
@@ -193,6 +193,15 @@ UI (React in a Tauri window)  ⇄  bridge (Python, loopback WebSocket)  ⇄  the
   The local bridge then lists that computer's bots as `<peer>:<name>`, marked **SSH · <name>** in the sidebar, header
   and Settings; folder chats and Restart stay on this computer. The link reconnects with backoff when it drops.
   `BOUNDARY.md` rule 31.
+- **A terminal on another computer** (`src-tauri/src/rterm.rs`, `src/sessions/rterm.ts`): the TERMINALS `+` menu's "On
+  <computer>" runs your own `ssh` to a connected Remote machine (or the server, in remote-only mode) with a fixed argv,
+  after an `ssh -G` look of that start, attached to the tmux session `omher-<link id>` there; a dropped link is tried
+  again with backoff, Close detaches and End session ends the tmux session. Needs tmux there. `BOUNDARY.md` rule 68.
+- **Continue a conversation on another computer** (`src-tauri/src/conv_move.rs`, `src/sessions/convMove.ts`): a Claude
+  Code row's "Continue on another computer…" checks a connected Remote machine with one read-only `ssh`, and on Move
+  stops the row, copies its conversation file into that computer's Claude Code project folder of the same path (size
+  and sha256 checked there, never overwriting) and opens a terminal row there running `claude --resume`. Nothing here
+  is deleted. `BOUNDARY.md` rule 70.
 - **Threads, TERMINALS and Tasks** (`src/threads/`, `src-tauri/src/sessions.rs` with `src/sessions/`, `src-tauri/src/tasks.rs`
   with `src/tasks/`): work you hand a bot goes into threads under that bot's row (see the top of this file). Below the
   bots, TERMINALS holds terminal sessions only; chat-mode CLI sessions are replaced by bot threads, so there is no
@@ -201,7 +210,8 @@ UI (React in a Tauri window)  ⇄  bridge (Python, loopback WebSocket)  ⇄  the
   npm/pnpm/bun globals, `%APPDATA%\npm`) with their official marks, the missing ones dimmed with their install line;
   the folder chip picks the folder (the last one used, else home; recent folders, Choose folder… or home), and picking
   an agent starts it at once. Rows are grouped by folder under its git branch; each card shows its status (a spinner
-  while output flows, a check or an x when the program ends), the mark of the CLI in the foreground (a Shell running
+  while the program works: it prints steadily or reports progress, while the echo of typing, an idle animation and a
+  once-a-second status line do not count; a check or an x when the program ends), the mark of the CLI in the foreground (a Shell running
   `codex` shows Codex's), its name and age, and on its second line the CLI and the last line it printed. ⌘⇧] and ⌘⇧[
   step through the terminals, and BOTS and TERMINALS scroll on their own. Up to four sessions share the view as a
   split: ⌘D / ⌘⇧D (Ctrl+Shift+D / Alt+Shift+D off macOS) splits with a new Shell, a row dragged onto the terminal
@@ -268,8 +278,7 @@ UI (React in a Tauri window)  ⇄  bridge (Python, loopback WebSocket)  ⇄  the
   nothing moves: a busy cell gets a thin steady edge and a waiting cell a steady amber one. A terminal's bell, OSC 9
   message or progress done is shown as news (an accent dot on its row, that soft edge on its cell), since it may mean
   it finished as well as that it waits; the amber warning sign is kept for a request omher knows about. A terminal that reports no
-  background work never shows the dashed edge. The Plans panel keeps its own split map. The layout card borrows its
-  ideas from kasaterm's sidebar map (2rami/kasaterm, MIT); the code is written fresh.
+  background work never shows the dashed edge. The Plans panel keeps its own split map.
 - **ACP agents** (`src-tauri/src/acp_chat.rs`): one adapter for agents that speak the Agent Client Protocol
   (JSON-RPC on stdio), one table row per agent. OpenCode (`opencode acp`) is the first. omher turns off the
   protocol's file and terminal capabilities, so the agent uses its own tools; its permission requests become
