@@ -9,7 +9,9 @@
 // mock.cliTitle {agent, session, title, model?, started?} (the title, Claude Code's model and first line's time a CLI
 // wrote in its own session files), mock.shellRun {session, cwd, title, running?} (a Claude Code conversation typed in a
 // Shell row wrote its record with two subagents),
-// mock.ask {bot, kind: approval|clarify|interview, timeout_ms?} (raise an ask on any bot, e.g. one not open),
+// mock.ask {bot, kind: approval|clarify|interview, timeout_ms?, context?} (raise an ask on any bot, e.g. one not open;
+// `context`: what the bot writes just before a clarify, streamed and then cut by the clarify tool call as Hermes does),
+// mock.runSet {bot, run} (a whole run of a bot, first in its list, as the next runs.list / runs.get read it),
 // mock.demo (Kami's live "Docs dark mode" plan on top of his list, its nodes' PRs in mixed states; `--demo` seeds it
 // at start and on every reset), mock.botMade {bot, kind: routine|plugin} (the bot made an automation or installed a
 // plugin from its chat: the bridge's poll would emit routines.update + routine.added, or plugin.added + plugins.update),
@@ -18,6 +20,8 @@
 // gateway's error or the 48-open-thread cap; no params = back to normal),
 // mock.restart {bot, outcome: "ok"|"refused"|"failed"|"slow", work?, line?} (what Hermes' restart answers next),
 // mock.pluginLoad {load: "live"|"reload"|"restart"|"failed"} (what the next plugin install / reload says),
+// mock.pluginsList {ms?, code?, line?} (every plugins.list from now on takes `ms` to answer and, with `code`, fails with
+// that bridge code and `line`, as a gateway that is slow to attach or Hermes that refuses; no params = back to normal),
 // mock.apps {bot, name, state} (one Apps entry's state for a bot), mock.appsNext {verb, line} (the next apps.<verb> run
 // fails with Hermes' text), mock.appsDelay {verb, ms} (how long an apps.<verb> run takes),
 // mock.computer {status?, bots?, next?, ms?, busy?} (Settings › Computer, rule 52: `status` merges into what
@@ -70,7 +74,8 @@
 // mock.peerPlatforms {available?, why?, bots?} (what every attached computer's own bridge answered, under `peers`, as
 // the bridge's rule 45 read gives it already checked; by default each lists its bots with no platform),
 // Add bot › New bot (rule 44): bots.templates answers OMH's catalog (TEMPLATE_SEED) or `missing`/`unavailable`
-// (mock.templates {omh}); bots.create {name} checks Hermes' name rule and the bots here as the bridge does, then makes
+// (mock.templates {omh}); bots.create {name, description?, isolated_auth?} checks Hermes' name rule and the bots here,
+// and the role line and login choice, as the bridge does, then makes
 // the bot as `hermes profile create` would (no oh-my-hermes skills yet: mock.skills adds `omh-bot-template`), or fails
 // with Hermes' text once (mock.createNext {line}), or answers that the create could not be confirmed
 // (mock.createNext {line, unconfirmed: true}), or finishes with a failed setup step (mock.createNext {line, incomplete:
@@ -85,6 +90,10 @@
 // state?, exit?, count?, failed?} (background processes of `bot` finished, one or a batch: `process.done` with the
 // line's id, then the turn it wakes). Each also writes the rows chat.open reads back (`kind` bot_ask / bot_reply /
 // bot_in / process_done), as the bridge's chat_messages makes them.
+// Kanban items (BOUNDARY rule 74): kanban.list / kanban.show answer the shapes the bridge makes of Hermes v0.23.5's
+// `kanban list|show --json` (bridge/tests/fixtures/kanban-v0235, through kanban_task / kanban_show), for `kami`; the
+// task id is checked as the bridge checks it; kanban.comment appends a comment and kanban.unblock turns a blocked task
+// ready. mock.kanban {hermes?: version} answers `old_hermes` for a version before 0.21.4.
 // mock.move {on} (the bridge died and came back on a new port: answers `{port}` once a second listener is up, then drops
 // every connection to the first port, which refuses WebSockets until `mock.move {on: false}` or mock.reset).
 import http from "node:http";
@@ -157,6 +166,10 @@ const HISTORY_SEED = {
 
 // media.read serves these tiny real files (e2e/fixtures/media) for the paths the seeded answers name.
 const MEDIA_DIR = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "media");
+// rule 77's board, as the bridge's kanban_board_rows keeps it (the K4 parity fixture the vitest pins byte for byte)
+const KANBAN_BOARD = JSON.parse(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "lib", "__fixtures__", "kanban-board.json"), "utf8"),
+).read.board;
 const MEDIA_TYPES = { png: "image/png", mp4: "video/mp4", zip: "application/zip" };
 const mediaLines = (text) =>
   text
@@ -697,6 +710,43 @@ let noSkills;
 let botPageFail;
 // Each bot's messaging platforms as the bridge's PlatformStates answers (mock.platforms {available?, bots?}).
 let platformsRead;
+// Where to reply (bots.routes, rule 75; bots.routes_set, rule 78): the host's gateway.profile_routes as the bridge keeps each route; mock.routes
+// {routes, state, why, blocked} replaces them. bots.routes_set (assign/remove/replace) acts like the bridge: `base` is a
+// digest of the list (here its revision), a change made meanwhile (mock.routesTouch) is refused `changed`, one entry
+// changes, and the read-back passes unless mock.routesNext {line} makes the next write fail with Hermes' words.
+let routes, routesState, routesWhy, routesBlocked, routesRev, routesNext;
+const ROUTE = (o) => ({ name: "", platform: "slack", owner: "default", guild: null, chat: null, thread: null, user: null, enabled: true, ...o });
+const ROUTES_SEED = () => [
+  // kami answers #lab through its own Slack app and #cron through the main bot's Discord app, which OMH TUI shares;
+  // friren's route to #cron is turned off
+  ROUTE({ name: "kami-lab", platform: "slack", profile: "kami", owner: "kami", guild: "T0000000001", chat: "C0000000003" }),
+  ROUTE({ name: "kami-cron", platform: "discord", profile: "kami", owner: "default", guild: "1100000000000000001", chat: "1100000000000000010" }),
+  ROUTE({ name: "omh-cron", platform: "discord", profile: "omh-tui", owner: "default", guild: "1100000000000000001", chat: "1100000000000000010" }),
+  ROUTE({ name: "friren-cron", platform: "discord", profile: "friren", owner: "default", guild: "1100000000000000001", chat: "1100000000000000010", enabled: false }),
+];
+// bots.routes as the bridge answers it for one bot: its routes with `also` and `owned`, the other bots' places (`taken`)
+function routesFor(bot) {
+  const blocked = routesState === "unreadable" ? "unreadable" : routesBlocked;
+  if (routesState === "unreadable") return { state: "unreadable", why: "", routes: [], taken: [], editable: false, blocked, base: null };
+  const at = (r) => [r.platform, r.owner, r.guild, r.chat, r.thread, r.user].join("|");
+  const withIndex = routes.map((r, index) => ({ ...r, index }));
+  const mine = withIndex.filter((r) => r.profile === bot && ["slack", "discord"].includes(r.platform));
+  return {
+    state: routesState,
+    why: routesWhy,
+    editable: !blocked,
+    blocked,
+    base: blocked ? null : `rev-${routesRev}`,
+    routes: mine.map((r) => ({
+      ...r,
+      owned: !!r.chat && r.name === `omher-${bot}-${r.platform}-${r.chat}`,
+      also: [...new Set(routes.filter((o) => o.profile !== bot && o.enabled && at(o) === at(r)).map((o) => o.profile))].sort(),
+    })),
+    taken: withIndex
+      .filter((r) => r.profile !== bot && r.enabled && ["slack", "discord"].includes(r.platform))
+      .map(({ index, profile, platform, owner, guild, chat, thread, user }) => ({ index, profile, platform, owner, guild, chat, thread, user })),
+  };
+}
 // What each attached computer's bridge answered for its bots (mock.peerPlatforms), the same for every peer.
 let peerPlatformsRead;
 // As OMH reports them: every profile of the Hermes home, most with no messaging platform.
@@ -721,6 +771,7 @@ let linearMcp;
 // after APPS_RUN_MS (mock.appsDelay {verb, ms} for one verb), so a test sees the page while it runs. mock.appsHold {bot}
 // holds that bot's next apps.list answer until mock.appsRelease {bot}, so a test decides when a reload lands.
 let appState, appsNext, appsDelay, appsHold;
+let pluginsListMode; // mock.pluginsList: { ms, code, line }
 const APPS_RUN_MS = 300;
 const APP_CATALOG = [
   { name: "asana", description: "Asana tasks, projects and goals.", auth: "oauth", asks: ["ASANA_CLIENT_ID", "ASANA_CLIENT_SECRET"], terminal: true, device: false },
@@ -780,6 +831,8 @@ const COMPUTER_READY = () => ({
 // Add bot › New bot (rule 44): what `omh --hermes-home <root> profile bot-templates --json` answers, and the next create's failure line.
 let templatesOmh = "ok";
 let createNext = null;
+let deleteNext = null; // bots.delete: Hermes' words for the next run's failure
+let deleteGateway = new Set(); // bots whose own gateway runs (bots.delete refuses them)
 const TEMPLATE_SEED = [
   { id: "pr-review", title: "PR reviewer", summary: "Reviews pull requests bug first and watches a PR until its checks settle.",
     skills: ["code-review", "github-event-ops"], schedules: [{ name: "pr-review-review-queue", title: "Weekday review queue" }],
@@ -957,6 +1010,41 @@ function accountsList() {
   };
 }
 const acctUpdate = () => setTimeout(() => broadcast({ event: "accounts.update", bot: "" }), 0);
+// A bot's Hermes credential pool (accounts.pool, BOUNDARY rule 73), shaped as the real bridge parses
+// `hermes -p <bot> auth list`: Kami and Friren reach Claude through a local CLIProxyAPI (claude-proxy), so their pool
+// is codex + openrouter (one env row, one manual in use); the default bot ("Hermes") runs on anthropic with one
+// exhausted Claude row (its reason names the 5-hour window), one that needs signing in again, and Nous' free tier. mock.pool {bot, ...}
+// overrides one bot's answer.
+const POOL_ROWS = {
+  "openai-codex": () => [
+    { n: 1, label: "device_code", auth_type: "oauth", entry_id: "b770dd", priority: 1, source: "device_code", status: "ok", current: true },
+    { n: 2, label: "openai-codex-oauth-3", auth_type: "oauth", entry_id: "2bd9d5", priority: 2, source: "device_code", status: "ok", current: false },
+  ],
+  openrouter: () => [
+    { n: 1, label: "OPENROUTER_API_KEY", auth_type: "api_key", entry_id: "c315e7", priority: 0, source: "env:OPENROUTER_API_KEY", status: "ok", current: false },
+    { n: 2, label: "openrouter-stealth", auth_type: "api_key", entry_id: "c386fc", priority: 1, source: "manual", status: "ok", current: true },
+  ],
+  anthropic: () => [
+    { n: 1, label: "claude-max-a", auth_type: "oauth", entry_id: "a1b2c3", priority: 0, source: "hermes_pkce", status: "exhausted",
+      reason: "rate-limited five_hour (429)", retry_at_text: "2h 14m", retry_at: now() + 2 * 3600 + 14 * 60, current: true },
+    { n: 2, label: "claude-max-b", auth_type: "oauth", entry_id: "d4e5f6", priority: 1, source: "claude_code", status: "dead",
+      reason: "auth failed invalid_grant (401)", current: false },
+  ],
+};
+let poolOver = {};
+function poolRead(p) {
+  const b = needBotAny(p);
+  if (b.host) throw new OpError("remote_bot", `A bot's subscriptions are read on the computer it runs on; ${b.host.label}'s bots run on another one.`);
+  if (poolOver[b.name]) return { bot: b.name, ...poolOver[b.name] };
+  // the default bot ("Hermes") plays a bot on Hermes' own anthropic pool
+  const own = b.provider === "claude-proxy" && b.name !== "default";
+  const ids = own ? ["openai-codex", "openrouter"] : ["anthropic", "openrouter"];
+  return {
+    bot: b.name, provider: own ? "claude-proxy" : "anthropic", via_cpa: own, version: "0.23.3",
+    providers: ids.map((id) => ({ id, credentials: POOL_ROWS[id]() })),
+    free: own ? [] : [{ id: "nous", label: "Nous · free tier" }],
+  };
+}
 function acctFind(p) {
   if (!ACCT_CLIS.includes(p.cli)) throw new OpError("bad_request", "unknown cli");
   const id = p.account;
@@ -966,7 +1054,48 @@ function acctFind(p) {
   return a;
 }
 
+// ---- Kanban items (rule 74) -------------------------------------------------------------------------------------
+const KANBAN_ID = /^t_[0-9a-f]{8}$/;
+const KANBAN_SEED = () => {
+  const at = Math.floor(now());
+  const t = (id, title, status, over = {}) => ({ id, title, status, assignee: "kami", body: "", result: "", created_at: at - 3600, started_at: null, completed_at: null, session_id: null, error: null, pr: null, waiting: null, ...over });
+  const pr3292 = { url: "https://github.com/rlaope/oh-my-hermes/pull/3292", repo: "rlaope/oh-my-hermes", number: 3292 };
+  return {
+    t_f278fe85: { ...t("t_f278fe85", "Write the items bridge ops", "running", { body: "Done means: kanban.list and kanban.show return parsed tasks; tests pass.", started_at: at - 1200 }), parents: [], children: ["t_f8606bda"], summary: null,
+      comments: [{ author: "kami", body: "Started on the bridge side; fixtures next.", at: at - 1100 }], events: [{ kind: "created", line: "", at: at - 3600 }, { kind: "claimed", line: "", at: at - 1200 }, { kind: "commented", line: "kami", at: at - 1100 }] },
+    t_97b871c5: { ...t("t_97b871c5", "Wait for CI on the items PR", "blocked", { body: "Done means: CI on #3292 is green.", started_at: at - 900, waiting: "CI on #3292" }), parents: [], children: ["t_f8606bda"], summary: "CI on #3292",
+      comments: [{ author: "kami", body: "BLOCKED: CI on #3292", at: at - 600 }], events: [{ kind: "created", line: "", at: at - 3600 }, { kind: "claimed", line: "", at: at - 900 }, { kind: "blocked", line: "CI on #3292", at: at - 600 }] },
+    t_f8606bda: { ...t("t_f8606bda", "Ship the Kanban items view", "todo", { body: "Done means: omher shows a bot's Kanban tasks as item cards and CI is green.", pr: pr3292 }), parents: ["t_97b871c5", "t_f278fe85"], children: [], summary: null, comments: [],
+      events: [{ kind: "created", line: "", at: at - 3600 }, { kind: "dependency_wait", line: "", at: at - 3500 }] },
+    t_6cd3d41f: { ...t("t_6cd3d41f", "Review the waiting line copy", "review", { started_at: at - 800 }), parents: [], children: [], summary: "Copy drafted in en/ko/ja/zh", comments: [],
+      events: [{ kind: "created", line: "", at: at - 3600 }, { kind: "review_requested", line: "Copy drafted in en/ko/ja/zh", at: at - 700 }] },
+    t_77513121: { ...t("t_77513121", "Pin BOUNDARY rule 74", "done", { body: "Done means: rule 74 documented and pinned by tests.", result: "Rule 73 added", started_at: at - 500, completed_at: at - 300,
+      pr: { url: "https://github.com/rlaope/oh-my-hermes/pull/3290", repo: "rlaope/oh-my-hermes", number: 3290 } }), parents: [], children: [], summary: "Rule 73 added", comments: [],
+      events: [{ kind: "created", line: "", at: at - 3600 }, { kind: "completed", line: "Rule 73 added", at: at - 300 }] },
+    t_b9942ebd: { ...t("t_b9942ebd", "Retry the nightly build", "scheduled", { waiting: "after the 18:00 quota reset" }), parents: [], children: [], summary: null, comments: [],
+      events: [{ kind: "created", line: "", at: at - 3600 }, { kind: "scheduled", line: "after the 18:00 quota reset", at: at - 200 }] },
+  };
+};
+let kanban = {};
+let kanbanHermes = "0.23.5";
+function kanbanReset() {
+  kanban = KANBAN_SEED();
+  kanbanHermes = "0.23.5";
+}
+const kanbanRow = ({ parents: _p, children: _c, summary: _s, comments: _cm, events: _e, ...row }) => row;
+function kanbanCheck(p, needTask = true) {
+  const [a, b, c] = kanbanHermes.split(".").map(Number);
+  if (a === 0 && (b < 21 || (b === 21 && c < 4))) throw new OpError("old_hermes", `Hermes ${kanbanHermes} is older than 0.21.4, the first Hermes omher reads Kanban from`);
+  if (typeof p.bot !== "string" || !bots[p.bot]) throw new OpError("unknown_bot", `no bot named ${p.bot}`);
+  if (!needTask) return null;
+  if (typeof p.task !== "string" || !KANBAN_ID.test(p.task)) throw new OpError("bad_request", `not a Hermes Kanban task id: '${p.task}'`);
+  const task = p.bot === "kami" ? kanban[p.task] : undefined;
+  if (!task) throw new OpError("hermes", `no such task: ${p.task}`);
+  return task;
+}
+
 function reset() {
+  kanbanReset();
   goneTrees.clear();
   usageFixture = "default";
   gitFolders = {};
@@ -985,6 +1114,7 @@ function reset() {
   acctLimited = {};
   acctLabels = {};
   acctUsage = {};
+  poolOver = {};
   for (const t of Object.values(turns ?? {})) t?.timers.forEach(clearTimeout);
   for (const h of subTimers) clearTimeout(h);
   subTimers.clear();
@@ -1014,6 +1144,8 @@ function reset() {
     default: structuredClone(PLUGIN_SEED.filter((x) => x.source === "bundled")), "omh-tui": structuredClone(PLUGIN_SEED.filter((x) => x.source === "bundled")) };
   inspected = new Map(); // `<bot>:<catalog name>` -> the sha plugins.inspect handed out
   offlineWrites = new Set();
+  deleteNext = null;
+  deleteGateway = new Set();
   restartNext = new Map();
   threadCreateRule = null;
   for (const h of restartTimers) clearTimeout(h);
@@ -1034,11 +1166,18 @@ function reset() {
   createNext = null;
   botPageFail = new Set();
   platformsRead = PLATFORMS_SEED();
+  routes = ROUTES_SEED();
+  routesState = "ok";
+  routesWhy = "";
+  routesBlocked = "";
+  routesRev = 1;
+  routesNext = null;
   peerPlatformsRead = null; // null: every peer bot with no platform, its logs read
   linearMcp = new Map();
   appState = new Map([["kami:linear", "installed"], ["kami:figma", "needs_signin"], ["kami:datadog", "disabled"]]);
   appsNext = {};
   appsDelay = {};
+  pluginsListMode = { ms: 0, code: "", line: "" };
   appsHold = new Map(); // bot -> { arrived, release }: its next apps.list waits for mock.appsRelease
   computerState = COMPUTER_READY();
   computerBots = new Map(); // bot -> "on" | "off" | "unknown" (absent: off)
@@ -1840,7 +1979,29 @@ const OPS = {
       last_active: Object.keys(i.places).length ? now() - 20 : null,
       skills: i.skills,
       routines: (ROUTINE_SEED[b.name] ?? []).length,
+      // rule 76's dialog: every session in state.db; the role line is profile.yaml's description
+      sessions: Object.values(i.places).reduce((a, n) => a + n, 0) + (i.local ?? 0),
+      description: b.description ?? "",
     };
+  },
+  // Delete bot (rule 76): only the exact typed name, never default, a peer bot or a bot whose own gateway runs
+  // (mock.deleteGateway {bot}); mock.deleteNext {line} makes the next run fail with Hermes' words
+  "bots.delete": (p) => {
+    if (typeof p.bot === "string" && p.bot.includes(":")) throw new OpError("remote_bot", "omher deletes a bot only on the computer it runs on.");
+    if (typeof p.bot !== "string" || !PROFILE_NAME.test(p.bot)) throw new OpError("bad_request", "bot must be a profile id Hermes accepts");
+    const b = bots[p.bot];
+    if (!b) throw new OpError("unknown_bot", `no bot named ${p.bot}`);
+    if (b.is_default || PROFILE_RESERVED.has(b.name)) throw new OpError("bad_request", `${b.name} is Hermes' main profile; omher never deletes it.`);
+    if (p.confirm !== b.name) throw new OpError("bad_request", "Type the bot's name exactly to delete it.");
+    if (deleteGateway.has(b.name)) throw new OpError("gateway_running", `${b.display_name}'s own gateway is running. Stop it first with \`hermes -p ${b.name} gateway stop\`, then delete it.`);
+    if (turns[b.name]) throw new OpError("busy", `${b.display_name} is working on something. Stop it first, then delete it.`);
+    const next = deleteNext;
+    deleteNext = null;
+    if (next) return { outcome: "failed", reason: "hermes", code: 1, line: next };
+    delete bots[b.name];
+    delete history[b.name];
+    broadcast({ event: "bots.update", bot: b.name });
+    return { outcome: "ok", bot: b.name };
   },
   "bots.platforms": () => ({
     ...structuredClone(platformsRead),
@@ -1859,6 +2020,47 @@ const OPS = {
     const seed = b.host ? remotePage : (BOT_PAGE_SEED[b.name] ?? (() => ({ soul: pageFile("SOUL.md", "missing"), memory: [memTarget("memory", "MEMORY.md", "missing", [], 2200), memTarget("user", "USER.md", "missing", [], 1375)] })));
     return seed();
   },
+  // Where to reply (rule 75, changes rule 78): the host's routes to this bot, as the bridge's bot_routes reads them (mock.routes)
+  "bots.routes": (p) => routesFor(needBot(p).name),
+  "bots.routes_set": (p) => {
+    const b = needBot(p);
+    if (b.is_default) throw new OpError("bad_request", "The main profile already gets every message no route sends elsewhere.");
+    if (!["add", "remove", "replace"].includes(p.action) || typeof p.base !== "string") throw new OpError("bad_request", "action is add, remove or replace, with the base the page read");
+    const owner = p.owner ?? "default";
+    if (p.action !== "remove" && !bots[owner]) throw new OpError("bad_request", "the app's owner is not a bot on this computer");
+    for (const who of new Set([b.name, owner])) if (who !== "default" && STANDALONE.has(who)) throw new OpError("standalone", `${who} runs its own gateway, so the host gateway's routes do not reach it.`);
+    if (routesBlocked) throw new OpError("not_editable", `Hermes' route list cannot be changed from omher (${routesBlocked}).`);
+    if (p.base !== `rev-${routesRev}`) throw new OpError("changed", "The routes changed since this page read them; reload.");
+    const id = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+    const owned = (r) => r.profile === b.name && r.name === `omher-${b.name}-${r.platform}-${r.chat}`;
+    let next = routes.slice();
+    if (p.action === "remove") {
+      if (!Number.isInteger(p.index) || !routes[p.index] || !owned(routes[p.index])) throw new OpError("bad_request", "omher removes only a route it made for this bot");
+      next.splice(p.index, 1);
+    } else {
+      if (!["slack", "discord"].includes(p.platform) || !id.test(p.chat ?? "") || (p.guild != null && !id.test(p.guild))) throw new OpError("bad_request", "a Slack or Discord channel id");
+      const entry = ROUTE({ name: `omher-${b.name}-${p.platform}-${p.chat}`, platform: p.platform, profile: b.name, owner, guild: p.guild ?? null, chat: p.chat });
+      const same = routes.map((r, i) => [r, i]).filter(([r]) => r.enabled && r.platform === p.platform && r.owner === owner && r.chat === p.chat && !r.thread && !r.user && (r.guild === entry.guild || !r.guild || !entry.guild));
+      if (p.action === "add") {
+        if (same.some(([r]) => r.profile === b.name)) throw new OpError("bad_request", "this channel already goes to this bot");
+        if (same.length) throw new OpError("conflict", `That channel goes to ${same[0][0].profile} now; replace it to change that.`);
+        next.push(entry);
+      } else {
+        if (!same.some(([r, i]) => i === p.index && r.profile !== b.name)) throw new OpError("bad_request", "that route is not the one that holds this channel now");
+        next[p.index] = entry;
+      }
+    }
+    if (routesNext) {
+      const line = routesNext.line;
+      routesNext = null;
+      return { outcome: "failed", line, ...routesFor(b.name) };
+    }
+    routes = next;
+    routesRev += 1;
+    return { outcome: "ok", note: "Running gateway applied it now: restarted slack", ...routesFor(b.name) };
+  },
+  // the Hermes Kanban board (rule 77): the bridge's checked answer, from the same fixture the vitest pins
+  "bots.kanban_board": () => ({ omh: "ok", board: structuredClone(KANBAN_BOARD) }),
   "bots.templates": () =>
     templatesOmh === "ok" ? { omh: "ok", templates: structuredClone(TEMPLATE_SEED) } : { omh: templatesOmh, templates: [] },
   "bots.create": (p) => {
@@ -1868,12 +2070,21 @@ const OPS = {
     if (PROFILE_RESERVED.has(name)) throw new OpError("bad_request", `${name} is a name Hermes keeps for itself.`);
     if (name === "omh-tui") throw new OpError("bad_request", `${name} is oh-my-hermes' own TUI profile.`);
     if (bots[name]) throw new OpError("exists", `A folder named ${name} is already under Hermes' profiles.`);
+    // the role line and the login choice, checked as the bridge's profile_description does
+    const d = p.description;
+    if (d !== undefined && d !== null && typeof d !== "string") throw new OpError("bad_request", "description must be text");
+    if (typeof d === "string" && /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(d))
+      throw new OpError("bad_request", "description must be one line with no control characters");
+    const line = typeof d === "string" ? d.trim() : "";
+    if (line.length > 200) throw new OpError("bad_request", `description is too long (${line.length} characters, max 200)`);
+    if (line.startsWith("-")) throw new OpError("bad_request", "description cannot start with '-'");
+    if (p.isolated_auth !== undefined && typeof p.isolated_auth !== "boolean") throw new OpError("bad_request", "isolated_auth must be true or false");
     const next = createNext;
     createNext = null;
     if (next?.unconfirmed) return { outcome: "unconfirmed", reason: "left", leftovers: [`profiles/${name}`], said: "", line: next.line };
     if (next && !next.incomplete) return { outcome: "failed", reason: "hermes", line: next.line };
     bots[name] = { name, display_name: name.charAt(0).toUpperCase() + name.slice(1), is_default: false, model: "Haiku 5",
-      provider: "claude-proxy", description: "", status: "online", running: false, reasoning: "low" };
+      provider: "claude-proxy", description: line, status: "online", running: false, reasoning: "low" };
     models[name] = { model: "Haiku 5", provider: "claude-proxy", reasoning: "low" };
     history[name] = [];
     return next ? { outcome: "ok", bot: name, notes: [next.line], incomplete: true } : { outcome: "ok", bot: name, notes: [], incomplete: false };
@@ -1956,6 +2167,26 @@ const OPS = {
       return { part: p.part, parts, cut: false, text_max: 20000, empty: false, mime: "audio/wav", data_base64: VOICE_AUDIO, provider: "edge" };
     }),
   "fallback.get": (p) => fallbackRead(fallbackBot(p)),
+  "kanban.list": (p) => {
+    kanbanCheck(p, false);
+    return { tasks: p.bot === "kami" ? Object.values(kanban).map(kanbanRow) : [] };
+  },
+  "kanban.show": (p) => ({ task: structuredClone(kanbanCheck(p)) }),
+  "kanban.comment": (p) => {
+    const task = kanbanCheck(p);
+    if (typeof p.text !== "string" || !p.text.trim() || p.text.length > 4000) throw new OpError("bad_request", "a comment is text of 1 to 4000 characters");
+    task.comments.push({ author: "user", body: p.text, at: Math.floor(now()) });
+    task.events.push({ kind: "commented", line: "user", at: Math.floor(now()) });
+    return { task: p.task };
+  },
+  "kanban.unblock": (p) => {
+    const task = kanbanCheck(p);
+    if (task.status !== "blocked" && task.status !== "scheduled") throw new OpError("hermes", `cannot unblock ${p.task} (not blocked/scheduled?)`);
+    task.status = "ready";
+    task.waiting = null;
+    task.events.push({ kind: "unblocked", line: "", at: Math.floor(now()) });
+    return { task: p.task };
+  },
   "fallback.set": (p) => {
     const b = fallbackBot(p);
     const chain = p.chain;
@@ -2124,7 +2355,17 @@ const OPS = {
   "automations.resume": (p) => jobAction(p, (j) => { j.paused = false; if (j.next === null) j.next = 3 * 24 * 3600; }),
   "automations.remove": (p) => jobAction(p, (j) => { automations = automations.filter((x) => x !== j); }),
   // ---- plugins: the catalog is a file read; everything else is the bot's plugins.manage
-  "plugins.list": (p) => ({ plugins: structuredClone(plugins[needWritable(p).name] ?? []) }),
+  "plugins.list": (p) => {
+    const { ms, code, line } = pluginsListMode;
+    const answer = () => {
+      const b = needWritable(p);
+      if (code) throw new OpError(code, line || `${b.name}: plugins.list failed`);
+      return { plugins: structuredClone(plugins[b.name] ?? []) };
+    };
+    if (!ms) return answer();
+    // a slow answer still answers with the bridge's code when it fails, as the real bridge does
+    return new Promise((res) => setTimeout(res, ms)).then(answer);
+  },
   "plugins.catalog": (p) => {
     needBot(p);
     const q = typeof p.query === "string" ? p.query.trim().toLowerCase() : "";
@@ -2233,6 +2474,13 @@ const OPS = {
   },
   "term.git_status": (p) => ({ state: gitFolders[needStr(p, "folder")]?.state ?? null }),
   "accounts.list": () => accountsList(),
+  "accounts.pool": (p) => poolRead(p),
+  "mock.pool": (p) => {
+    if (typeof p.bot !== "string") throw new OpError("bad_request", "bot");
+    if (p.read) poolOver[p.bot] = p.read;
+    else delete poolOver[p.bot];
+    return {};
+  },
   "accounts.add": (p) => {
     if (!ACCT_CLIS.includes(p.cli)) throw new OpError("bad_request", "unknown cli");
     const label = String(p.label ?? "").trim().slice(0, 40);
@@ -2289,6 +2537,15 @@ const OPS = {
   },
   "mock.templates": (p) => {
     templatesOmh = needStr(p, "omh");
+    return {};
+  },
+  "mock.deleteNext": (p) => {
+    deleteNext = needStr(p, "line");
+    return {};
+  },
+  "mock.deleteGateway": (p) => {
+    if (p.on === false) deleteGateway.delete(needStr(p, "bot"));
+    else deleteGateway.add(needStr(p, "bot"));
     return {};
   },
   "mock.createNext": (p) => {
@@ -2617,6 +2874,10 @@ const OPS = {
     hold?.release();
     return { arrived: !!hold?.arrived };
   },
+  "mock.pluginsList": (p) => {
+    pluginsListMode = { ms: Number(p.ms) || 0, code: typeof p.code === "string" ? p.code : "", line: typeof p.line === "string" ? p.line : "" };
+    return {};
+  },
   "mock.appsDelay": (p) => {
     appsDelay[String(p.verb)] = Number(p.ms);
     return {};
@@ -2660,6 +2921,24 @@ const OPS = {
     else linearMcp.delete(b.name);
     return {};
   },
+  "mock.routes": (p) => {
+    if (Array.isArray(p.routes)) routes = p.routes.map(ROUTE);
+    routesState = typeof p.state === "string" ? p.state : "ok";
+    routesWhy = typeof p.why === "string" ? p.why : "";
+    routesBlocked = typeof p.blocked === "string" ? p.blocked : "";
+    routesRev += 1;
+    return {};
+  },
+  // someone else edits the route list after the page read it
+  "mock.routesTouch": () => {
+    routesRev += 1;
+    return {};
+  },
+  "mock.routesNext": (p) => {
+    routesNext = { line: String(p.line ?? "") };
+    return {};
+  },
+  "mock.routesList": () => ({ routes: structuredClone(routes) }),
   "mock.platforms": (p) => {
     platformsRead = { available: p.available !== false, bots: { ...PLATFORMS_NONE(), ...(p.bots ?? {}) } };
     return {};
@@ -2673,6 +2952,10 @@ const OPS = {
     const b = needBotAny(p);
     if (p.on) botPageFail.add(b.name);
     else botPageFail.delete(b.name);
+    return {};
+  },
+  "mock.kanban": (p) => {
+    if (typeof p.hermes === "string") kanbanHermes = p.hermes;
     return {};
   },
   "mock.reset": () => {
@@ -2710,6 +2993,15 @@ const OPS = {
     run.updated = now();
     return {};
   },
+  // a whole run of a bot, as its next runs.list and runs.get read it (put first in its list, `updated` now): the Plans
+  // panel's blob specs step one plan through its states this way
+  "mock.runSet": (p) => {
+    const b = needBot(p);
+    const run = p.run;
+    if (!run || typeof run.id !== "string" || !Array.isArray(run.nodes)) throw new OpError("bad_request", "run must be a run with an id and nodes");
+    runs[b.name] = [{ ...structuredClone(run), updated: now() }, ...(runs[b.name] ?? []).filter((r) => r.id !== run.id)];
+    return {};
+  },
   "mock.demo": () => {
     seedDemo();
     return { run: DEMO_RUN };
@@ -2717,11 +3009,13 @@ const OPS = {
   // a bot whose main chat has no messages yet (first run)
   // termui: `n` extra local bots (bot01…), each with a short main chat, for the many-rows sidebar scroll test
   "mock.manyBots": (p) => {
-    const n = Math.max(0, Math.min(40, Number(p.n) || 0));
+    // `names`: these profile names instead of bot01..botNN (a real machine's scratch profiles: `h2h5-glm-omn`, ...)
+    const given = Array.isArray(p.names) ? p.names.filter((x) => typeof x === "string" && PROFILE_NAME.test(x)).slice(0, 40) : null;
+    const n = given ? given.length : Math.max(0, Math.min(40, Number(p.n) || 0));
     const names = [];
     for (let i = 1; i <= n; i++) {
-      const name = `bot${String(i).padStart(2, "0")}`;
-      bots[name] = { ...BOT_SEED[1], name, display_name: `Bot ${String(i).padStart(2, "0")}`, running: false };
+      const name = given ? given[i - 1] : `bot${String(i).padStart(2, "0")}`;
+      bots[name] = { ...BOT_SEED[1], name, display_name: given ? name : `Bot ${String(i).padStart(2, "0")}`, running: false };
       models[name] = { model: BOT_SEED[1].model, provider: BOT_SEED[1].provider, reasoning: "medium" };
       history[name] = [{ id: `seed-${name}-0`, role: "assistant", text: `Bot ${i} is ready.`, ts: now() - i * 60 }];
       names.push(name);
@@ -2890,6 +3184,10 @@ const OPS = {
       ev(b.name, "turn.start");
     }
     const timeout = Number.isInteger(p.timeout_ms) && p.timeout_ms > 0 ? p.timeout_ms : 0;
+    if (kind !== "approval" && typeof p.context === "string" && p.context) {
+      ev(b.name, "delta", { text: p.context });
+      ev(b.name, "tool.start", { tool_id: nextId("tool"), name: "clarify", detail: "" });
+    }
     const request_id = kind === "approval" ? raiseApproval(b.name, timeout) : kind === "clarify" ? raiseClarify(b.name, timeout) : raiseInterview(b.name, timeout);
     return { request_id };
   },
@@ -2917,7 +3215,7 @@ function handleFrame(sock, text) {
     if (result instanceof Promise) {
       result.then(
         (r) => sendJson(sock, { id, ok: true, result: r }),
-        (e) => sendJson(sock, { id, ok: false, error: { code: "internal", message: e?.message ?? String(e) } }),
+        (e) => sendJson(sock, { id, ok: false, error: { code: e instanceof OpError ? e.code : "internal", message: e?.message ?? String(e) } }),
       );
       return;
     }

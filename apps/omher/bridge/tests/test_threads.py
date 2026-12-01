@@ -140,6 +140,50 @@ class Threads(BridgeCase):
         ok(await s.req("chat.open", bot="kami"))
         return s
 
+    async def test_interim_progress_is_live_and_scoped_to_its_chat(self):
+        async with ThreadEnv() as env:
+            s = await self.open(env)
+            tid = ok(await s.req("thread.create", bot="kami", key="progress"))["thread"]
+            c = env.clients["kami"]
+            for sid, session in (("unattached", None), (f"rt-{tid}", tid), (None, None)):
+                scope = {"sid": sid} if sid else {}
+                turn = sid or "main"
+                c.push("message.start", {}, **scope)
+                c.push("message.interim", {"text": "  "}, **scope)
+                c.push("message.interim", {"text": 42}, **scope)
+                c.push("reasoning.delta", {"text": "private reasoning"}, **scope)
+                c.push("message.delta", {"text": "Checking files.\n", "turn_id": turn, "segment": 0}, **scope)
+                c.push("message.interim", {"text": "Checking files.", "already_streamed": True,
+                                           "turn_id": turn, "segment": 0, "reasoning": "another secret"}, **scope)
+                c.push("message.interim", {"text": "Running tests.", "already_streamed": False}, **scope)
+                c.push("message.complete", {"text": "Tests passed.", "admission_id": f"final-{turn}",
+                                            "response_previewed": True}, **scope)
+            await s.until(lambda ev: any(e["event"] == "turn.end" and "session" not in e for e in ev))
+            self.assertNotIn("secret", str(s.events))
+            self.assertNotIn("private reasoning", str(s.events))
+            for session in (tid, None):
+                ev = [e for e in s.events if e.get("session") == session and e["event"] in
+                      ("turn.start", "delta", "progress", "message", "turn.end")]
+                self.assertEqual([e["event"] for e in ev],
+                                 ["turn.start", "delta", "progress", "progress", "message", "turn.end"])
+                self.assertEqual([e["text"] for e in ev[2:5]], ["Checking files.", "Running tests.", "Tests passed."])
+                self.assertIs(ev[2]["already_streamed"], True)
+                self.assertIs(ev[3]["already_streamed"], False)
+                self.assertEqual(ev[1]["segment_id"], ev[2]["id"])
+                self.assertIs(ev[4]["settles_progress"], True)
+
+    async def test_previewed_null_completion_is_not_the_same_as_silence(self):
+        async with ThreadEnv() as env:
+            s = await self.open(env)
+            c = env.clients["kami"]
+            for text in (None, ""):
+                c.push("message.start")
+                c.push("message.interim", {"text": "A preview.", "already_streamed": False})
+                c.push("message.complete", {"text": text, "status": "complete", "response_previewed": True})
+            await s.until(lambda ev: sum(e["event"] == "turn.end" for e in ev) == 2)
+            final = [e for e in s.events if e["event"] == "message"]
+            self.assertEqual([(e["text"], e["settles_progress"]) for e in final], [("", True)])
+
     async def test_create_list_restart_lists_it_once(self):
         store = HermesStore()
         async with ThreadEnv(store) as env:
@@ -200,6 +244,98 @@ class Threads(BridgeCase):
             s2 = await self.open(env2)
             rows = {t["thread"]: t["cwd"] for t in ok(await s2.req("thread.list", bot="kami"))["threads"]}
             self.assertEqual(rows, {tid: "/work/restored", other: ""})
+
+    async def test_a_plugin_or_automation_made_by_a_thread_shows_in_that_thread(self):
+        """A plugin folder or cron job that appears while exactly one thread's turn ran (and the main chat's did not)
+        is announced with that thread's ``session``, so its card shows in the thread, not in the main chat. With the
+        main chat's turn also running, or two threads, which chat made it is not known: the main chat, as before."""
+        import json
+        async with ThreadEnv(HermesStore()) as env:
+            s = await self.open(env)
+            prof = env.home / "profiles" / "kami"
+            (prof / "cron").mkdir(parents=True, exist_ok=True)
+            (prof / "cron" / "jobs.json").write_text(json.dumps({"jobs": []}))
+            env.bridge.poll_plugins()
+            env.bridge.poll_routines()
+            tid = ok(await s.req("thread.create", bot="kami"))["thread"]
+
+            async def added(name):
+                await s.until(lambda ev: any(e["event"] == "plugin.added" and e["name"] == name for e in ev))
+                return [e for e in s.events if e["event"] == "plugin.added" and e["name"] == name][-1]
+            conn = env.bridge.conns["kami"]
+            th = conn.folders[tid]
+            # the thread's turn runs (the main chat's does not): what appears now is the thread's
+            th.in_turn = True
+            (prof / "plugins" / "catalog-cache").mkdir(parents=True)
+            self.assertEqual(await env.bridge.poll_plugins_once(), 1)
+            (prof / "cron" / "jobs.json").write_text(json.dumps({"jobs": [{"id": "j1", "name": "nightly", "schedule": {"display": "every 1d"}}]}))
+            await env.bridge.poll_routines_once()
+            await s.until(lambda ev: any(e["event"] == "routine.added" for e in ev))
+            plug = await added("catalog-cache")
+            job = [e for e in s.events if e["event"] == "routine.added"][-1]
+            self.assertEqual((plug["name"], plug.get("session")), ("catalog-cache", tid))
+            self.assertEqual(job.get("session"), tid)
+            # a turn that just ended still counts (the folder is seen on the next poll)
+            th.in_turn = False
+            th.turn_seen = env.bridge.clock()
+            (prof / "plugins" / "two").mkdir()
+            await env.bridge.poll_plugins_once()
+            self.assertEqual((await added("two")).get("session"), tid)
+            # the main chat's turn runs too: not known which made it -> main chat (no session)
+            conn.in_turn = True
+            (prof / "plugins" / "three").mkdir()
+            await env.bridge.poll_plugins_once()
+            self.assertNotIn("session", (await added("three")))
+            conn.in_turn = False
+            conn.turn_seen = -1e9
+            # two threads ran: main chat
+            other = ok(await s.req("thread.create", bot="kami"))["thread"]
+            conn.folders[other].in_turn = True
+            (prof / "plugins" / "four").mkdir()
+            await env.bridge.poll_plugins_once()
+            self.assertNotIn("session", (await added("four")))
+            # nothing ran for long (both old): main chat
+            for f in conn.folders.values():
+                f.in_turn, f.turn_seen = False, -1e9
+            (prof / "plugins" / "five").mkdir()
+            await env.bridge.poll_plugins_once()
+            self.assertNotIn("session", (await added("five")))
+
+    async def test_an_image_pasted_in_a_thread_is_attached_and_sent_there(self):
+        """A thread's composer takes files as the main chat's does: chat.attach with the thread's session stages the
+        image in that thread's own Hermes session, and its id is good only for that thread's next chat.send."""
+        import base64
+        png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
+        async with ThreadEnv(HermesStore()) as env:
+            s = await self.open(env)
+            tid = ok(await s.req("thread.create", bot="kami"))["thread"]
+            c = env.clients["kami"]
+            orig = c.rpc
+
+            async def staging(method, **params):
+                if method == "image.attach_bytes":
+                    c.calls.append((method, params))
+                    return {"attached": True, "path": "/h/cache/images/upload_1.png", "mime": "image/png",
+                            "text": "[User attached image: upload_1.png]"}
+                return await orig(method, **params)
+
+            c.rpc = staging
+            att = ok(await s.req("chat.attach", bot="kami", session=tid, kind="image", name="pasted", data_base64=png))
+            self.assertEqual(c.find("image.attach_bytes")[-1]["session_id"], "rt-stored-th-1")  # the thread's, not main
+            aid = att["attachment_id"]
+            # the main chat cannot spend the thread's image
+            cross = await s.req("chat.send", bot="kami", text="steal", attachment_ids=[aid])
+            self.assertEqual(cross["error"]["code"], "bad_request")
+            ok(await s.req("chat.send", bot="kami", session=tid, text="[User attached image: upload_1.png]",
+                           attachment_ids=[aid]))
+            sub = c.find("prompt.submit")[-1]
+            self.assertEqual(sub["session_id"], "rt-stored-th-1")
+            self.assertEqual(sub["attachments"], [{"path": "/h/cache/images/upload_1.png", "mime": "image/png"}])
+            # a session the bridge did not make is never attached to
+            other = await s.req("chat.attach", bot="kami", session="20261108_235229_aaaf70c4", kind="image",
+                                name="a.png", data_base64=png)
+            self.assertEqual(other["error"]["code"], "not_found")
+            self.assertEqual(len(c.find("image.attach_bytes")), 1)
 
     async def test_send_to_unknown_refused_and_main_cannot_be_removed(self):
         async with ThreadEnv() as env:

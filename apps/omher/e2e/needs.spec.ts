@@ -276,7 +276,12 @@ test("interview: three questions in one card, answers go back in one clarify.res
   await page.screenshot({ path: join(SHOTS, "T12-interview-dark.png"), animations: "disabled" });
 
   await submit.click();
-  await expect(page.getByTestId("timeline").getByTestId("card-line")).toHaveText(/Answered: 2 of 3/);
+  // the answered card folds to one "question → answer" line per question (a skipped one reads no answer)
+  await expect(page.getByTestId("timeline").getByTestId("card-qa")).toHaveText([
+    "✓Who is the release note for?→Both",
+    "✓Which sections should it have?→Highlights, Fixes, Upgrade notes",
+    "–Anything to leave out?→no answer",
+  ]);
   const responds = await calls("clarify.respond");
   expect(responds).toHaveLength(1);
   expect(responds[0].params).toEqual({
@@ -334,6 +339,7 @@ test("row menu: pin moves a bot to the top (and ⌘1 follows), Remove from list 
   await expect(page.getByTestId("row-menu").getByRole("menuitem", { name: "Show hidden…" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Add a bot" }).click();
+  await page.getByTestId("addbot-tab-here").click();
   await page.getByTestId("addbot-friren").getByRole("button", { name: "Add" }).click();
   await expect(page.getByTestId("bot-friren")).toHaveAttribute("aria-current", "true");
   expect(await order()).toEqual(["bot-default", "bot-kami", "bot-omh-tui", "bot-friren"]);

@@ -2,6 +2,7 @@
 // The UI only ever talks to the bridge (real: Python, mock: e2e/mock-bridge.mjs).
 
 import type { AgentRunSummary, CliAgent, CliAgentStatus, NodePr, RunDetail } from "./runs";
+import type { KanbanBoardRead } from "./kanbanBoard";
 
 export type BotStatus = "online" | "offline" | "starting";
 
@@ -60,6 +61,19 @@ export interface BotInfo {
   last_active: number | null;
   skills: number;
   routines: number;
+  /** Its role line, `profile.yaml` `description` (an older bridge sends none). */
+  description?: string;
+  /** Every session in its `state.db`, local ones included (Delete bot says what goes; an older bridge sends none). */
+  sessions?: number;
+}
+
+/** Delete bot (BOUNDARY rule 76): Hermes' own `hermes -p default profile delete -y <name>`; `line` is Hermes' words. */
+export interface BotDelete {
+  outcome: "ok" | "failed";
+  bot?: string;
+  reason?: "no_hermes" | "stopped" | "hermes" | "exit";
+  code?: number | null;
+  line?: string;
 }
 
 /** How the bridge found one file of the bot's profile for its page: read (`ok`), absent, larger than it reads
@@ -383,6 +397,66 @@ export interface AppSkill {
 }
 /** What one `hermes -p <bot> mcp install|login|remove <name>` came to, read back from the bot's files; a run that did
  *  not work carries Hermes' own words (`line`). */
+/** One Hermes multiplex route that sends a shared app's chats to a bot (Hermes' gateway/profile_routing.py): its place
+ *  in the stored list (`index`), the platform, the profile whose app receives them (`owner`, `default` when the route
+ *  names none) and the place, each id as Hermes matches it, null when the route leaves it out; `also` names the other
+ *  bots the same place routes to; `owned` marks a route omher made (`omher-<bot>-<platform>-<chat>`), the only kind it
+ *  offers to remove. */
+export interface BotRoute {
+  index: number;
+  name: string;
+  platform: string;
+  profile: string;
+  owner: string;
+  guild: string | null;
+  chat: string | null;
+  thread: string | null;
+  user: string | null;
+  enabled: boolean;
+  also: string[];
+  owned: boolean;
+}
+
+/** Another bot's enabled Slack or Discord route, ids only: the page names a channel's current bot before a Replace. */
+export interface TakenRoute {
+  index: number;
+  profile: string;
+  platform: string;
+  owner: string;
+  guild: string | null;
+  chat: string | null;
+  thread: string | null;
+  user: string | null;
+}
+
+/** `bots.routes`: `ok`, `off` when the live host gateway runs standalone (`why`: Hermes' reason), `unreadable` when its
+ *  config does not parse. `editable` is false (with `blocked` saying why) when omher will not rewrite the stored list;
+ *  `base` is the digest of the list as read, which a change sends back so the bridge can refuse one made meanwhile. */
+export interface BotRoutes {
+  state: "ok" | "off" | "unreadable";
+  why: string;
+  routes: BotRoute[];
+  taken: TakenRoute[];
+  editable: boolean;
+  blocked: "" | "unreadable" | "top_level" | "not_list" | "values";
+  base: string | null;
+}
+
+/** `bots.routes_set`: Saved (read back equal; `note`: what Hermes said a running gateway did, if anything) or not, with
+ *  Hermes' own words; either way the routes as read after. */
+export type BotRoutesSet = BotRoutes & ({ outcome: "ok"; note: string } | { outcome: "failed"; line: string });
+
+export interface BotRoutesSetParams {
+  bot: string;
+  action: "add" | "remove" | "replace";
+  base: string;
+  platform?: "slack" | "discord";
+  owner?: string;
+  guild?: string | null;
+  chat?: string;
+  index?: number;
+}
+
 /** One of OMH's bot templates as Add bot's gallery shows it (`bots.templates`, from `omh profile bot-templates`). */
 export interface BotTemplate {
   id: string;
@@ -774,9 +848,21 @@ export interface OpMap {
   "bots.platforms": { params: { fresh?: boolean }; result: PlatformsRead };
   /** OMH's bot templates for Add bot's gallery: rule 43's `omh` runner, its `bot_templates` read (BOUNDARY rule 44). */
   "bots.templates": { params: Record<string, never>; result: BotTemplates };
-  /** Add bot › Create: Hermes' own `hermes -p default profile create <name> --no-alias` on this computer
-   *  (BOUNDARY rule 44). */
-  "bots.create": { params: { name: string }; result: BotCreate };
+  /** Add bot › Create: Hermes' own `hermes -p default profile create <name> --no-alias [--isolated-auth]
+   *  [--description <role>]` on this computer (BOUNDARY rule 44). */
+  "bots.create": { params: { name: string; description?: string; isolated_auth?: boolean }; result: BotCreate };
+  /** Delete bot: Hermes' own `hermes -p default profile delete -y <name>` on this computer, only with `confirm` the
+   *  name the person typed (BOUNDARY rule 76). */
+  "bots.delete": { params: { bot: string; confirm: string }; result: BotDelete };
+  /** The Hermes Kanban board, every task: OMH's read-only `omh hermes kanban` through rule 43's runner (BOUNDARY
+   *  rule 77). Takes nothing from the page. */
+  "bots.kanban_board": { params: Record<string, never>; result: KanbanBoardRead };
+  /** Where to reply: the host gateway's Slack and Discord routes (`gateway.profile_routes`) that send to this bot,
+   *  read-only (BOUNDARY rule 75). */
+  "bots.routes": { params: { bot: string }; result: BotRoutes };
+  /** Where to reply › Assign, Remove, Replace one route (rule 78): compare before write through Hermes' `config get`,
+   *  one entry changed, `config set`, read back. */
+  "bots.routes_set": { params: BotRoutesSetParams; result: BotRoutesSet };
   /** The bot's skills from its profile folder (read-only), sorted by name. */
   "skills.list": { params: { bot: string }; result: { skills: Skill[] } };
   /** The slash commands Hermes answers for this bot, from Hermes' own registry (read-only). */
@@ -813,6 +899,8 @@ export interface OpMap {
   "usage.read": { params: Record<string, never>; result: { providers: UsageProvider[] } };
   /** The coding CLIs on this computer with their logins: the CLI's own home first, then omher's added ones. */
   "accounts.list": { params: Record<string, never>; result: { groups: AccountGroup[] } };
+  /** A bot's Hermes credential pool (`hermes -p <bot> auth list`, BOUNDARY rule 73): rows only, nothing token-shaped. */
+  "accounts.pool": { params: { bot: string }; result: import("../settings/accounts/pool").PoolRead };
   /** A new empty folder ~/.omher/accounts/<cli>/<id>/; the app then runs the CLI's own sign-in with it. */
   "accounts.add": { params: { cli: AccountCli; label: string }; result: { id: string; dir: string } };
   /** The account new sessions of the CLI start with (running sessions are untouched). */
@@ -1086,8 +1174,10 @@ export type BridgeEvent =
       seconds?: number;
     })
   | (EventBase & { event: "skill"; name: string })
-  | (EventBase & { event: "delta"; text: string })
-  | (EventBase & { event: "message"; id: string; text: string; watch?: WatchTag })
+  | (EventBase & { event: "delta"; text: string; segment_id?: string })
+  /** Public Hermes commentary; seals the live segment without ending the turn. */
+  | (EventBase & { event: "progress"; id: string; text: string; already_streamed: boolean })
+  | (EventBase & { event: "message"; id: string; text: string; watch?: WatchTag; settles_progress?: boolean })
   /** A command's answer that came while a turn runs (`chat.command`): a note in the chat, not the turn's answer. */
   | (EventBase & { event: "command.output"; id: string; text: string; /** the command as typed, e.g. `/usage` */ command?: string })
   /** A folder chat's name from Hermes (its titler or /title); `session` names the folder chat. */
