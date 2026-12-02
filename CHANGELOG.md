@@ -4,6 +4,34 @@ All notable changes will be documented here.
 
 ## Unreleased
 
+- **GPT-5.6 Sol costs out at its list price again.** OpenAI's model page, re-read 2026-12-02, lists $5 / $30 per
+  million tokens (cached input $0.50); the $4 / $20 promotional card OMH carried ran through 2026-11-21 and is gone.
+  Estimates for runs on `gpt-5.6-sol` with no recorded cost rise by 25% on input and 50% on output. The id is in no
+  shipped chain; a chain you set yourself can still name it.
+
+- **omher: a slow chat or thread read no longer fails while the bridge is still answering it.** The bridge now
+  owns a read's lifetime: overlapping `chat.open`/`thread.open` for one chat join the read in flight (one
+  `session.resume`), each gateway RPC is bounded on its own, and the overall bound follows the phases the read
+  actually runs, so the app's dead-link timer (now 300 s) only catches a bridge that is gone. Fixes #3281.
+  (#3324 by @brixtonpham) (`apps/omher/bridge/omher_bridge.py`, `apps/omher/src/state/store.ts`)
+
+- **TUI: `/diff [unstaged|staged]` opens a read-only pager on the session workspace's Git diff.** `s` toggles
+  staged/unstaged, `r` refreshes, `q`/`Esc` closes; it runs during a turn, sends nothing to Hermes and never
+  mutates Git state. It reads only the active session's own `cwd` and refuses a `clean`/`process` filter driver
+  that the worktree binds to a tracked path (a globally installed but unbound Git LFS does not refuse).
+  (#3333 by @DanRioDev) (`src/tui/diff_pager.py`)
+
+- **TUI: `/diff [unstaged|staged]` opens a read-only pager on the session workspace's Git diff.** `s` toggles
+  staged/unstaged, `r` refreshes, `q`/`Esc` closes; it runs during a turn, sends nothing to Hermes and never
+  mutates Git state. It reads only the active session's own `cwd` and refuses a `clean`/`process` filter driver
+  that the worktree binds to a tracked path (a globally installed but unbound Git LFS does not refuse).
+  (#3333 by @DanRioDev) (`src/tui/diff_pager.py`)
+
+- **TUI `/dag`: step evidence is exact and attempt-scoped.** `e` in `/dag` (and `Enter`/`e` on a settled node in
+  the bottom tree) shows the evidence of that step's own attempt, reads rotated run segments, and says when the
+  ledger was pruned or a check never emitted, instead of substituting handoff prose or a live working-tree diff as
+  proof. (#3334 by @DanRioDev) (`src/tui/dag_evidence.py`, `src/tui/dag_pager.py`)
+
 ## 5.0.2 - 2026-12-01
 
 - **Memory: turns Hermes has not reviewed are saved before a messenger session can be released.** Hermes reviews
@@ -281,6 +309,18 @@ All notable changes will be documented here.
   a tool other than saving a memory stays silent once without muting, a mute the model set lapses after an hour (a
   quiet word the person typed still holds until they address the bot), and a message a muted thread skips gets a 🔇
   reaction so the person can see why no answer comes.
+
+- **Fixed — consolidation brief can be closed with "nothing needed" and no longer repeats each session; its user
+  report yields to a user-set reply format.** A model that found nothing to change had no way to say so: only a
+  Hermes replace/remove retired the brief, so every new session (each `hermes chat -q`) was served the same brief
+  again. `omh_memory(action="consolidation", resolve="nothing_needed")` now closes the calling profile's due brief
+  and clears its counters as a raise does, so a standing condition stays quiet until its value changes while a new
+  turn interval or compaction still raises a new brief; shared surfaces and background runs are refused as for
+  capture. The brief's closing `<do>` line offers that resolve, and the one-line report to the user is skipped when
+  the user set the reply's format or length; each raised brief carries its own `brief_id`, so one raised again within
+  the second the last was resolved is still served in the running session.
+  (`src/plugin_bundle/omh/memory_dreaming.py`, `src/plugin_bundle/omh/memory_provider.py`,
+  `src/plugin_bundle/omh/tools/memory_tool.py`)
 
 ## 5.0.1 - 2026-11-26
 
