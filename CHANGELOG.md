@@ -4,6 +4,61 @@ All notable changes will be documented here.
 
 ## Unreleased
 
+- **omher: the TERMINALS `+` menu no longer offers "Continue a conversation", and a plain shell terminal is named
+  Terminal.** The menu now lists only Terminal and the agents: the Claude Code and Codex rows that opened a picker
+  of their past conversations are gone, along with the shell's `past_chats_list` command and the listing code only it
+  used. The read-only conversation checks that terminal restarts, rule 58 and the move to another computer use stay.
+  A bare shell's row, its details and its split-pane name read "Terminal" (ja "ターミナル") instead of "Shell"; ids
+  and the `Shell ▸` picker are unchanged. (`apps/omher/src/sessions/SessionsSection.tsx`,
+  `apps/omher/src-tauri/src/past_chats.rs`, `apps/omher/src/sessions/agents.ts`, `docs/OMHER-BOUNDARY.md` rule 30)
+- **omher: Antigravity, Claude Code and Codex terminals keep auto-resuming across idle periods, subagents, Shell rows
+  and conversation switches.** Antigravity (`agy`) closes its conversation `.db` after ~30 seconds of idle time and
+  opens subagent `.db` files that could sort ahead of the main conversation; `agy_conversation` now prefers
+  `<home>/.gemini/antigravity-cli/presence/<uuid>.lock` (held open for the main conversation while idle and never for
+  subagents) and falls back to `conversations/<uuid>.db`. Shell rows now also restore a foreground `agy` with
+  `agy --conversation <id>`, and dedicated Claude Code, Codex and Antigravity rows continuously track their live
+  conversation id every 15 seconds so `/resume`, `/clear` and `/new` update the saved id (resetting `used` and
+  `agentTitle` on switch so a fresh `/clear` is not marked gone on restart, and never clearing a kept id on `null`).
+  (`apps/omher/src-tauri/src/fg.rs`, `apps/omher/src/sessions/termConv.ts`, `apps/omher/src/sessions/fgResume.ts`,
+  `apps/omher/src/sessions/sessions.ts`, `apps/omher/src/sidebar/restartRisk.ts`)
+
+- **omher: a picture or video the bot sends has Open and Show in Finder, and it plays in a thread too.** In the
+  desktop app a picture or video from a `MEDIA:` line now has one quiet row under it, as Codex shows a file it made:
+  name, size, Open (its own app), Show in Finder / Explorer and Copy path, through the same `open_media` that only
+  opens a file the bridge just served. A browser, a bot over SSH and remote-only mode keep the bare tile. A file the
+  bot names in a thread or folder chat omher made (its title starts with `omher · `) is now served as one in its main
+  chat: `media.read` found only the main chat and elsewhere sessions, so a clip a bot rendered in a thread showed
+  "Couldn't load file", and a thread's bubbles asked with the thread's chat key instead of the bot's name. Subagent
+  and one-shot rows stay out, and the prefix is compared with `instr`, not `LIKE`.
+  (`apps/omher/src/chat/parts/Media.tsx`, `apps/omher/src/state/store.ts`, `apps/omher/bridge/omher_bridge.py`,
+  `docs/OMHER-BOUNDARY.md`)
+
+- **omher: a thread's header has the right-panel button.** A thread showed its bot's model control but not the
+  button that opens the right panel (Details, Plans), so the panel was reachable from a thread only by ⌘. and the
+  bot's plans could not be watched beside the thread doing the work. The thread header now carries the same
+  `PanelButton` as the main chat, right of the model control, with the live dot while the bot's subagents work.
+  (`apps/omher/src/threads/ThreadChat.tsx`)
+
+- **omher: each thread has its own model.** A thread's header now holds the same model and reasoning control as the
+  bot's main chat. A thread still starts on its bot's model; a pick there changes that thread only, through
+  `chat.set_model` with the thread as `session` (Hermes' own `session.mutate` on that session), and leaves the main
+  chat, the bot's other threads and the model a new thread starts on as they were. The levels offered are those of the
+  route the thread runs on, and a bare `/model` typed during a turn of a thread that has been read opens that thread's
+  control. (#3341) (`apps/omher/src/threads/ThreadChat.tsx`, `apps/omher/src/chat/model/ModelPicker.slot.tsx`,
+  `apps/omher/bridge/omher_bridge.py`)
+
+- **dag-ulw: a node can say what its child must not do and when it stops, and settle no longer accepts a child
+  that only ran out of budget.** A node takes `forbidden` and `stop` (up to 8 one-line entries each); the child gets
+  them right after its prompt, and an exported Codex/Claude Code unit gets them in its goal section. A node with
+  either stores `contract: 2`; one with neither stores no key, keeps its digest and reads as contract 1, and a record
+  naming a newer contract is not read as an older one. Settle now reads how Hermes said the child ended
+  (`exit_reason`, `truncated`, `schema_valid`; from the call's own result, or for a background child from Hermes'
+  stored `async_delegations.result_json`): a child that stopped on `max_iterations` is refused `accepted`
+  (`child_budget_exhausted`) though Hermes reports it `completed`, so is one whose answer failed its output schema
+  (`child_output_invalid`), and the settled attempt records `child_exit`. Without those fields settle reads the stop
+  status as before. Metadata only: no child summary is kept. (#3309)
+  (`src/plugin_bundle/omh/dag_run.py`, `src/plugin_bundle/omh/tools/dag_tool.py`, `src/plugin_bundle/omh/delegation_ledger.py`)
+
 - **GPT-5.6 Sol costs out at its list price again.** OpenAI's model page, re-read 2026-12-02, lists $5 / $30 per
   million tokens (cached input $0.50); the $4 / $20 promotional card OMH carried ran through 2026-11-21 and is gone.
   Estimates for runs on `gpt-5.6-sol` with no recorded cost rise by 25% on input and 50% on output. The id is in no
@@ -31,6 +86,64 @@ All notable changes will be documented here.
   the bottom tree) shows the evidence of that step's own attempt, reads rotated run segments, and says when the
   ledger was pruned or a check never emitted, instead of substituting handoff prose or a live working-tree diff as
   proof. (#3334 by @DanRioDev) (`src/tui/dag_evidence.py`, `src/tui/dag_pager.py`)
+
+- **Amazon Ergo is recognized, and five recent models now show a cost.** `ergo-1.0` and its Bedrock spellings
+  (`amazon.ergo-1.0`, `us.amazon.ergo-1.0`, `global.amazon.ergo-1.0`) classify as the new `ergo` family instead of
+  `unknown`, and are priced from the Bedrock model card (Global 1.00/3.00, US 1.10/3.30, cache read 3%). GLM-5.4
+  (1.4/4.4, Z.ai's new pay-as-you-go card), StepFun Step 5 (1.00/2.70), Tencent Hy4 flash (0.07/0.281, the list
+  card, not the 50% promotion) and Meta Muse Ember (0.10/0.50 up to 200K input tokens) get price rows from each
+  vendor's own pricing page. All stay in no shipped chain, with no contract and no calibration; Ergo keeps the
+  generic block. (#3343) (`src/coding/model_routing.py`, `src/plugin_bundle/omh/hermes_delegation.py`, `MODEL_OPTI.md`)
+
+- **omher: running sessions show in omher's violet, not yellow.** The thin lane on a running terminal row, its
+  spinner, the running dots, a working thread's spinner and the folder's changed-file count now take the brand
+  violet (the wordmark lavender `--w1` on dark, the logo violet `--l1` on light, 4.5:1 on the light sidebar) instead
+  of the warning yellow. Waiting-on-you amber, errors and the accent stay as they were. (#3345)
+  (`apps/omher/src/sessions/sessions.css`, `apps/omher/src/threads/threads.css`)
+
+- **omher: a working terminal row's spinner no longer flickers off during a quiet pause.** A TERMINALS row read its
+  program as working only while output had come in the last 2.2 s, so a CLI that went quiet mid-run (a tool call that
+  prints nothing, a model waiting on its first token) dropped its spinner and came back a few seconds later. Output
+  that read as work now holds for 6 s after its last working beat; a key from the person still ends it at once. The
+  collapsed folder's spinner, the split card's working edge and keep-awake follow the same rule. In the chat, the
+  typing bubble stays one element while it moves (the bot's face no longer blinks when the first status line shows or
+  a message is steered in), a re-read mid-turn keeps the live block under the steered message instead of jumping it
+  up, and a picture you sent stays in its bubble through every re-read.
+  (#3349) (`apps/omher/src/sessions/workSignal.ts`, `apps/omher/src/chat/parts/Timeline.tsx`, `apps/omher/src/state/store.ts`)
+
+- **omher: the × ↵ ↓ buttons before a waiting message are gone.** A message held while the bot answers, in a bot
+  chat, a thread or a SESSIONS chat, is now a plain muted bubble and still goes out on its own after the current
+  turn, in order. (#3348) (`apps/omher/src/chat/parts/Bubble.tsx`, `apps/omher/src/state/store.ts`)
+- **omher: terminal rows are named by their conversation, not by the agent.** A TERMINALS row used only as a terminal
+  kept the agent's name ("oh-my-hermes", "Claude Code") for its whole life, because the automatic name only came from
+  chat events. An oh-my-hermes row now takes Hermes' session title from the title its TUI writes into the terminal
+  (OSC 2, `<title> · <state>`; the untitled "Hermes" and other programs' titles name nothing), and a Claude Code or
+  Codex row reads the title the CLI wrote in its own files each time its turn settles. A name the person gave stays
+  first. (`apps/omher/src/sessions/titles.ts`, `apps/omher/src/sessions/sessions.ts`,
+  `apps/omher/e2e/term-auto-title.spec.ts`)
+
+- **TUI: the model can show a read-only panel.** A new `omh_ui` tool takes an A2UI Basic Catalog v1.0 tree
+  (`Card`, `Column`, `Row`, `List`, `Divider`, `Text`) and the OMH terminal draws it under the call row, so a
+  comparison or a status board reads as a laid-out panel instead of a Markdown table. Display only: no buttons,
+  inputs or actions, and asking the person stays with `clarify`. The handler refuses an unknown component, a missing
+  child, a cycle, or a tree over 64 records or 8 levels and names why; other Hermes clients show the call only, and
+  rendering requires `display.tool_progress` enabled (not `"off"`), since Hermes suppresses plugin tool lifecycle
+  events when progress is off. Text has its control characters dropped before link targets are, so a control
+  between `]` and `(` cannot revive a link and show its target, and a refusal that arrives as JSON text marks the
+  call `✗` like one that arrives decoded. Reported and first fixed by @DanRioDev in #3350.
+  (`src/plugin_bundle/omh/tools/ui_tool.py`, `src/tui/a2ui_surface.py`, `src/tui/transcript.py`)
+
+- **TUI: open `/dag` evidence refreshes on its own.** While a node's evidence view stays open on a valid node of
+  this session (runs picker closed), it rereads the local run record and handoff once a second, so a new attempt,
+  criterion verdicts and handoff text appear without a HUD update or pressing `r`; the scroll position stays, `r`
+  still rereads at once, and nothing is sent to the gateway. Closing the view, leaving the session or the node
+  leaving the graph stops the timer. Reported and first fixed by @DanRioDev in #3351.
+  (`src/tui/dag_pager.py`, `src/tui/app.py`)
+
+- **TUI: the selected `/sessions` row is highlighted across every column.** The Source and Last active cells and
+  the gaps between columns now take the selection highlight with the title, instead of keeping their muted or
+  running-blue colours on the selected row; unselected rows are unchanged. Reported and first fixed by @DanRioDev
+  in #3347. (`src/tui/session_picker.py`)
 
 ## 5.0.2 - 2026-12-01
 

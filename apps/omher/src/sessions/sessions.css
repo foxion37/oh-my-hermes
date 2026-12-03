@@ -355,90 +355,6 @@ body.side-resizing * {
   background: var(--line);
   margin: 6px 0 4px;
 }
-/* the + menu's "Continue a conversation" rows end with a quiet chevron; the list they open starts with ‹ back */
-.ss-chev {
-  color: var(--muted);
-  font-size: 13px;
-  flex: none;
-}
-.ss-past-back {
-  color: var(--body);
-  font-weight: 500;
-}
-.ss-past-back > .ss-ic:first-child {
-  width: 10px;
-  color: var(--muted);
-  font-size: 14px;
-}
-/* a past conversation: its title (and a fork's mark) over the last thing said and its folder and age, each one line */
-.ss-past {
-  max-height: 300px;
-}
-.ss-past-row {
-  height: 40px;
-}
-.ss-past-row:has(.ss-past-said) {
-  height: 54px;
-}
-.ss-past-fork {
-  flex: none;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--muted);
-}
-.ss-past-said {
-  white-space: nowrap;
-}
-/* open now: a quiet "Running" after the title; one running elsewhere cannot be picked */
-.ss-past-run {
-  flex: none;
-  font-size: 11px;
-  color: var(--ok, var(--muted));
-}
-.ss-past-away {
-  cursor: default;
-  opacity: 0.7;
-}
-/* This folder / All folders: two quiet segments; the one shown is raised */
-.ss-past-scope {
-  display: flex;
-  gap: 2px;
-  margin: 0 6px 4px;
-  padding: 2px;
-  border-radius: var(--r-sm);
-  background: var(--raise2);
-}
-.ss-past-scope > button {
-  flex: 1;
-  height: 22px;
-  border-radius: var(--r-sm);
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.ss-past-scope > button.on {
-  background: var(--bg);
-  color: var(--ink);
-}
-.ss-past-scope > button:focus-visible {
-  outline: 1px solid var(--accent);
-}
-.ss-past-filter {
-  display: block;
-  margin: 0 6px 4px;
-}
-.ss-past-filter input {
-  width: 100%;
-  height: 24px;
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--bg);
-  color: var(--ink);
-  font-size: 12px;
-}
 /* step 2 of the menu: ← and the agent picked, over its folder choices */
 .ss-agent {
   display: flex;
@@ -1807,7 +1723,7 @@ body.split-dragging .xterm {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* the folder's git state after its branch (rule 62): uncommitted files in the amber the running count uses, ahead and
+/* the folder's git state after its branch (rule 62): uncommitted files in the violet the running count uses, ahead and
    behind in the line's own muted colour */
 .tg-gc,
 .tg-ga {
@@ -1839,7 +1755,7 @@ body.split-dragging .xterm {
   color: #a8700f;
 }
 /* spacing (2026-11-16): each session is its own card, Orca's feel: 8px corners, a 1px edge that shows on hover and
-   when selected, two lines (status, mark, name, age / the CLI and what it last printed, muted), and a thin amber
+   when selected, two lines (status, mark, name, age / the CLI and what it last printed, muted), and a thin violet
    lane on the left edge while a CLI runs in it */
 .ss-row.tr {
   position: relative;
@@ -1978,14 +1894,16 @@ body.split-dragging .xterm {
 .side,
 .head,
 .dock,
+/* the running colour (a row's lane and spinner, the running dots and counts): omher's brand violet, the wordmark
+   lavender on dark (6.2:1 on the sidebar) and the logo violet on light (4.5:1), never the warning yellow */
 .sd {
-  --term-run: #f2b705;
+  --term-run: var(--w1);
 }
 [data-theme="light"] .side,
 [data-theme="light"] .head,
 [data-theme="light"] .dock,
 [data-theme="light"] .sd {
-  --term-run: #c48a00;
+  --term-run: var(--l1);
 }
 .tst.busy {
   color: var(--term-run);

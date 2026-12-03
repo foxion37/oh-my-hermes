@@ -197,11 +197,11 @@ export type MessageItem = {
    *  then it reads "Waiting", never "Read". */
   waiting?: boolean;
   /** user rows only (a bot's main chat): typed while a turn ran, so omher holds it and sends it when the turn ends
-   *  (steer queue). Not sent to Hermes yet: it can still be sent now, steered in, edited or deleted. */
+   *  (steer queue). Not sent to Hermes yet. */
   held?: boolean;
   /** user rows only, with `held`: typed while a turn runs and being steered into it (messenger style: the bot keeps
    *  working and takes it in). It reads as a plain sent message; a refused or unanswered steer drops this and the
-   *  row waits with its ↵ ↓ × buttons, sent after the turn. */
+   *  row waits, sent after the turn. */
   autoSteer?: boolean;
   /** user rows only: steered into the running turn (Hermes' `session.steer`) instead of sent as a new turn. */
   steered?: boolean;
@@ -213,10 +213,10 @@ export type MessageItem = {
    *  call, or the answer), so the person sees how it took the steer. */
   steerReply?: string;
   /** user rows only (held): a steer whose answer never came back (the bridge dropped, the bot went offline, a
-   *  timeout). Hermes may have taken it, so it is never sent again on its own: the person picks Send or Delete. */
+   *  timeout). Hermes may have taken it, so it is never sent again on its own. */
   steerUnknown?: boolean;
-  /** user rows only, with `steerUnknown`: steered in, then Stop or Send now ended the turn before it read the text
-   *  (Hermes drops an unread steer then): not used, it waits for Send or Delete. */
+  /** user rows only, with `steerUnknown`: steered in, then Stop ended the turn before it read the text
+   *  (Hermes drops an unread steer then): not used, and never sent again on its own. */
   steerUnused?: boolean;
   /** user rows only: sent with "Reply there" (where the person pointed the bot). */
   reply?: { source: string; label: string };
@@ -531,6 +531,9 @@ export interface Chat {
   reasoning: string;
   /** What the route sends for `reasoning` when Hermes says so (`reasoning_wire`); "" when it does not. */
   reasoningWire: string;
+  /** A thread's chat only: the levels its own route sends (`thread.open`, a `chat.set_model` on it). A thread can
+   *  run another model than the bot's main chat, whose levels are `models[bot].reasoning_levels`. */
+  reasoningLevels?: string[];
   loaded: boolean;
   sessionId: string | null;
   turnSeq: number;
@@ -548,7 +551,7 @@ export interface Chat {
   /** The held row being steered right now: nothing goes out until Hermes answers. */
   steering?: string | null;
   /** Rows steered into the running turn that it has not read yet (no tool step ended and no message came since):
-   *  a Stop or Send now before then makes Hermes drop them, so they are marked not used (Send / Delete). */
+   *  a Stop before then makes Hermes drop them, so they are marked not used. */
   steeredUnread?: string[];
   /** The last steered row the turn consumed, waiting for the bot's first words after it: they start at `from` in the
    *  turn's `streaming` and end at its next tool call (or are the answer). */
@@ -1159,6 +1162,14 @@ const SOURCE_NAMES: Record<string, string> = { slack: "Slack", discord: "Discord
 
 /** `since`: when the chat.open request went out. A turn that started or ended after that is newer than the reply's
  *  `running`, which then changes nothing: the live events are the truth for it. */
+/** A thread chat's route levels after an answer about its model (`thread.open`, a `chat.set_model` on it): the
+ *  answer's own; from a bridge that sends none, the ones the chat had while it stays on the same model and provider,
+ *  else none (another route's levels would offer what this one does not send; the picker then falls back). */
+function routeLevels(chat: Chat, said: { model: string; provider: string; reasoning_levels?: string[] }): string[] | undefined {
+  if (said.reasoning_levels?.length) return said.reasoning_levels;
+  return chat.model === said.model && chat.provider === said.provider ? chat.reasoningLevels : undefined;
+}
+
 function applyOpened(chat: Chat, opened: ChatOpenResult, now: number, bot: string, since = Infinity): Chat {
   // rows that are no message (rule 59: a teammate card, its reply line, a teammate's message, a finished process)
   // take their place among the messages and nothing else below reads them
@@ -1212,6 +1223,11 @@ function applyOpened(chat: Chat, opened: ChatOpenResult, now: number, bot: strin
     if (ids.has(i.id)) {
       const twin = server.find((s) => s.id === i.id);
       if (twin && i.kind === "user" && i.readAt !== undefined && twin.readAt === undefined && !twin.waiting) twin.readAt = i.readAt;
+      // a row the last read already matched to the person's send keeps what only this app has: its pictures, and the
+      // text as typed with its skill tokens. History carries neither, so every later read used to drop them and the
+      // picture the person sent vanished from the chat on the next re-read (a background notice, a reconnect)
+      if (twin && i.kind === "user" && (i.files || i.sent || i.skills))
+        Object.assign(twin, { text: i.text, ...(i.sent ? { sent: i.sent } : {}), ...(i.files ? { files: i.files } : {}), ...(i.skills ? { skills: i.skills } : {}) });
       return false;
     }
     // the words before a question, kept live above its card: the history now carries that row too (bridge
@@ -1243,6 +1259,7 @@ function applyOpened(chat: Chat, opened: ChatOpenResult, now: number, bot: strin
     provider: res.provider,
     reasoning: res.reasoning,
     reasoningWire: res.reasoning_wire ?? "",
+    reasoningLevels: routeLevels(chat, res),
     loaded: true,
     sessionId: res.session_id,
     stale: false,
@@ -1252,6 +1269,18 @@ function applyOpened(chat: Chat, opened: ChatOpenResult, now: number, bot: strin
     next = newTurn(next, bot, now, WORKING)[0];
   } else if (!res.running && next.turn && next.turn.startedAt < since) {
     next = endTurn(next, now, "done");
+  }
+  // the running turn's live line sits under the last message steered into it (owner rule: a steered row moves the live
+  // block under it). mergeByTs put it back at the turn's start time, above those messages, so every re-read mid-turn
+  // (a background notice, a reconnect) made the dots and the activity line jump up and then down again
+  if (next.turn) {
+    const live = next.items.findIndex((i) => i.kind === "activity" && i.id === next.turn!.id);
+    let steer: string | undefined;
+    for (let k = live + 1; live >= 0 && k < next.items.length; k++) {
+      const i = next.items[k];
+      if (i.kind === "user" && (i.steered || i.autoSteer)) steer = i.id;
+    }
+    if (steer) next = liveBeside(next, steer, 1);
   }
   // the turn the bridge's outage cut off here finished meanwhile: Hermes runs nothing, lost no turn, and the last row
   // is the bot's answer to THIS turn (written after it started, or right after the person's row that started it; an
@@ -1329,6 +1358,8 @@ export type Action =
   | { type: "ui.lang"; lang: Lang }
   | { type: "models"; bot: string; options: ModelOptions }
   | { type: "model.set"; bot: string; current: ModelCurrent & { reasoning_levels?: string[] } }
+  /** A thread's own model changed (`chat.set_model` with its `session`): that thread's chat only. */
+  | { type: "thread.model"; bot: string; thread: string; current: ModelCurrent & { reasoning_levels?: string[] } }
   | { type: "ui.panel"; open?: boolean }
   | { type: "ui.panelTab"; tab: PanelTabId }
   | { type: "ui.run"; run: string | null }
@@ -1771,10 +1802,10 @@ function reduceEvent(state: AppState, ev: BridgeEvent, now: number): AppState {
         }
         // a steer read with no note before the end: what the turn said last is the bot's word on it
         if (ev.outcome === "done" && c.turn && c.steerAck) base = ackSteer(base, c.turn.streaming.slice(Math.max(c.steerAck.from, c.turn.cut ?? 0)));
-        // stopped before the turn read what was steered in: Hermes dropped it, so it says so and waits for Send / Delete
+        // stopped before the turn read what was steered in: Hermes dropped it, so it says so and is never sent again on its own
         if (ev.outcome === "interrupted" && c.steeredUnread?.length) base = unsteer(base, c.steeredUnread);
         // the turn ended with a steer still unanswered: there is no answer left for it to join, so it reads as held
-        // (its ↵ mark, busy) until the reply, or the steer's deadline, says what became of it
+        // until the reply, or the steer's deadline, says what became of it
         if (c.steering) base = withItems(base, base.items.map((i) => (i.kind === "user" && i.id === c.steering && i.autoSteer ? (({ autoSteer: _a, ...m }) => m)(i) : i)));
         return { ...endTurn(base, now, ev.outcome, ev.error), early: null, pendingTurn: null, steeredUnread: undefined, steerAck: null };
       });
@@ -2012,10 +2043,8 @@ export function reduce(state: AppState, a: Action): AppState {
       }));
     case "queue.take":
     case "queue.front":
-    case "queue.drop":
     case "queue.steering":
     case "queue.steered":
-    case "queue.resend":
     case "queue.idle":
       return state.chats[a.bot] ? touchChat(state, a.bot, (c) => reduceQueue(c, a)) : state;
     case "event":
@@ -2116,6 +2145,16 @@ export function reduce(state: AppState, a: Action): AppState {
           : next.models,
       };
     }
+    case "thread.model":
+      // the thread's chat alone: the bot's row, its main chat and `models[bot].current` keep the main chat's model
+      return touchChat(state, threadKey(a.bot, a.thread), (c) => ({
+        ...c,
+        model: a.current.model,
+        provider: a.current.provider,
+        reasoning: a.current.reasoning,
+        reasoningWire: a.current.reasoning_wire ?? "",
+        reasoningLevels: routeLevels(c, a.current),
+      }));
     case "ui.panel": {
       const open = a.open ?? !state.ui.panelOpen;
       // closing the panel also restores it: it opens again at its own width
@@ -2190,23 +2229,19 @@ export function reduce(state: AppState, a: Action): AppState {
 
 // ---- steer queue ------------------------------------------------------------------------------
 //
-// A message typed in a bot's main chat while a turn runs stays in omher (a held row with a ↵ mark) instead of going
-// to Hermes at once, so it can still change: Hermes keeps no way to take a message back out of its own queue. When
+// A message typed in a bot's main chat while a turn runs stays in omher (a held, waiting row) instead of going
+// to Hermes at once: Hermes keeps no way to take a message back out of its own queue. When
 // the turn ends the head goes out with chat.send, one at a time, each after the previous one's turn started.
 
 export type QueueAction =
   /** The head goes out now: no longer held, moved to the end of the timeline, its turn awaited. */
   | { type: "queue.take"; bot: string; id: string; now: number }
-  /** Send now / a refused steer: this one goes out next. */
+  /** A refused steer: this one goes out next. */
   | { type: "queue.front"; bot: string; id: string }
-  /** Delete, or Edit (the text goes back to the composer). */
-  | { type: "queue.drop"; bot: string; id: string }
   | { type: "queue.steering"; bot: string; id: string | null }
   /** Hermes' answer to a steer: taken (`ok`), the row joins the running turn; refused, it goes out next instead;
-   *  no answer (`unknown`: Hermes may have taken it), it leaves the queue and waits for the person's Send / Delete. */
+   *  no answer (`unknown`: Hermes may have taken it), it leaves the queue and is never sent again on its own. */
   | { type: "queue.steered"; bot: string; id: string; ok: boolean; now: number; unknown?: boolean }
-  /** Send, on a steer whose answer never came: it goes out next as a normal message. */
-  | { type: "queue.resend"; bot: string; id: string }
   /** A send whose turn never started (Hermes ran no turn for it): stop waiting on it. */
   | { type: "queue.idle"; bot: string; id: string };
 
@@ -2229,7 +2264,7 @@ function liveBeside(c: Chat, id: string, side: 0 | 1): Chat {
   return withItems(c, items);
 }
 
-/** Rows steered in that the stopped turn never read: no longer Steered, marked not used (Send / Delete). Never sent
+/** Rows steered in that the stopped turn never read: no longer Steered, marked not used. Never sent
  *  again on their own: after a Stop the person decides. */
 function unsteer(c: Chat, ids: string[]): Chat {
   if (!c.items.some((i) => i.kind === "user" && ids.includes(i.id) && i.steered)) return c;
@@ -2248,7 +2283,7 @@ function consumeSteers(c: Chat, ids: string[]): Chat {
   return { ...c, steerAck: { id: read[read.length - 1].id, from: c.turn?.streaming.length ?? 0 } };
 }
 
-/** The person's last row that went out (not held, not failed, not a steer left waiting for Send / Delete). */
+/** The person's last row that went out (not held, not failed, not a steer whose answer never came). */
 function lastSent(c: Chat): MessageItem | undefined {
   for (let k = c.items.length - 1; k >= 0; k--) {
     const i = c.items[k];
@@ -2285,14 +2320,6 @@ function ackSteer(c: Chat, said: string): Chat {
   return { ...withItems(c, items), steerAck: null };
 }
 
-/** The row the running answer goes before once `id` leaves: the next user row after it (one still waiting, or
- *  typed under the answer), or none. */
-function nextBefore(c: Chat, id: string): string | undefined {
-  const at = c.items.findIndex((i) => i.kind === "user" && i.id === id);
-  if (at < 0) return undefined;
-  return c.items.slice(at + 1).find((i) => i.kind === "user" && !i.steered)?.id;
-}
-
 export function reduceQueue(c: Chat, a: QueueAction): Chat {
   const queue = c.queue ?? [];
   const without = queue.filter((x) => x !== a.id);
@@ -2304,25 +2331,12 @@ export function reduceQueue(c: Chat, a: QueueAction): Chat {
     }
     case "queue.front":
       return queue.includes(a.id) ? { ...c, queue: [a.id, ...without] } : c;
-    case "queue.drop": {
-      const unknown = c.items.some((i) => i.kind === "user" && i.id === a.id && i.steerUnknown);
-      if (!queue.includes(a.id) && !unknown) return c;
-      // the answer was kept above this row: it now stays above the next one (or goes back to the end)
-      const moved = c.turn?.before === a.id ? patchTurn(c, (t) => ({ ...t, before: nextBefore(c, a.id) })) : c;
-      return { ...withItems(moved, moved.items.filter((i) => !(i.kind === "user" && i.id === a.id))), queue: without, ...(c.steering === a.id ? { steering: null } : {}) };
-    }
-    case "queue.resend":
-      if (!c.items.some((i) => i.kind === "user" && i.id === a.id && i.steerUnknown)) return c;
-      return {
-        ...withItems(c, c.items.map((i) => (i.kind === "user" && i.id === a.id ? (({ steerUnknown: _u, steerUnused: _n, ...m }) => ({ ...m, held: true }))(i) : i))),
-        queue: [a.id, ...without],
-      };
     case "queue.steering":
       return { ...c, steering: a.id };
     case "queue.steered": {
       if (!queue.includes(a.id)) return { ...c, steering: null };
       if (!a.ok) {
-        // refused or unanswered: this row and every one behind it stop steering on their own and wait (↵ ↓ ×), so
+        // refused or unanswered: this row and every one behind it stop steering on their own and wait, so
         // none goes ahead of it; the running answer stays above them, as for any held message
         const waiting = withItems(c, c.items.map((i) => (i.kind === "user" && queue.includes(i.id) && i.autoSteer ? (({ autoSteer: _a, ...m }) => m)(i) : i)));
         if (a.unknown) {
@@ -2513,16 +2527,8 @@ export interface Actions {
    *  is read again after it; a folder chat drops its note (its turn's events follow). Rejects with Hermes' refusal,
    *  leaving the chat paused. */
   discardLost(bot: string, session?: string | null): Promise<void>;
-  /** Steer queue, on a held row of `bot`'s main chat (the selected bot's by default). Send now: stop the running
-   *  turn (one `chat.interrupt`) and send this one first when it ends. */
-  queueSendNow(id: string, bot?: string): Promise<void>;
-  /** Steer it into the running turn (`chat.steer`); when Hermes refuses or no turn runs, it goes out next instead. */
+  /** Steer queue, on a held row of `bot`'s main chat (the selected bot's by default): steer it into the running turn (`chat.steer`); when Hermes refuses or no turn runs, it goes out next instead. */
   queueSteer(id: string, bot?: string): Promise<void>;
-  /** A steer that got no answer (it may be in the answer already): send it anyway, as the next normal message. */
-  queueResend(id: string, bot?: string): void;
-  /** Take it out of the queue and put its text back into the composer. */
-  queueEdit(id: string, bot?: string): void;
-  queueDelete(id: string, bot?: string): void;
   respondApproval(requestId: string, choice: ApprovalChoice, bot?: string): Promise<void>;
   /** A text answer for one question, or every answer of an interview at once (one `clarify.respond`). */
   respondClarify(requestId: string, answer: string | ClarifyAnswers, bot?: string): Promise<void>;
@@ -2585,6 +2591,10 @@ export interface Actions {
   loadModels(bot?: string): Promise<void>;
   /** Change the main chat's model (the selected bot's, or `bot`'s). */
   setModel(change: { model?: string; provider?: string; reasoning?: string }, bot?: string): Promise<void>;
+  /** Change the model or reasoning level of one thread of `bot` (`chat.set_model` with its `session`): that thread
+   *  only. The bot's main chat, its other threads and the model a new thread starts on stay as they were. A refusal
+   *  is reported through `lastError`, as `setModel`'s. */
+  threadSetModel(bot: string, thread: string, change: { model?: string; provider?: string; reasoning?: string }): Promise<void>;
   /** Hermes' own readiness probe for a bot (`bots.ready`); never cached in the store (chat/connect/ready.ts keeps it). */
   botReady(bot: string, provider?: string): Promise<BotReady>;
   togglePanel(open?: boolean): void;
@@ -2807,7 +2817,6 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
   // Steer queue: what each held row sends (the wire text, a Reply there target, its files), kept out of the state
   const held = new Map<string, { bot: string; text: string; wire: string; reply_to?: string; files?: OutFile[] }>();
   const flushing = new Set<string>();
-  const interrupting = new Set<string>();
   const dispatch = (a: Action) => {
     const next = reduce(state, a);
     if (next === state) return;
@@ -2834,7 +2843,7 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       if (threadGone(bot)) continue;
       const id = queueReady(state, bot);
       if (id && !flushing.has(bot)) void sendHeld(bot, id);
-      // a message now held behind a turn (any path: typed, files, put back by Send now or a refused steer)
+      // a message now held behind a turn (any path: typed, files, put back by a refused steer)
       if (waitsOnRead(state.chats[bot]) && !quietFor.has(bot)) watchTurn(bot);
     }
   };
@@ -2941,17 +2950,14 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       if (!row || (row.kind === "user" && !row.held && !row.steerUnknown)) held.delete(id);
     }
   };
-  /** A row of `bot` whose steer got no answer (it waits for Send or Delete): the text it carries, or null. */
-  const unknownRow = (bot: string, id: string) =>
-    state.chats[bot]?.items.some((i) => i.kind === "user" && i.id === id && i.steerUnknown) ? (held.get(id) ?? null) : null;
   /** Typed in chat `key` (a bot's main chat or a thread) while its turn runs: steered into that turn at once
    *  (messenger style: the bot keeps working and takes it in, no interrupt). Where it cannot be steered (files, a
    *  Reply there target, a `/` command Hermes runs itself, no turn yet, the bridge coming back, a refused steer ahead
-   *  of it) it is held (steer queue, the ↵ ↓ × buttons) and sent when the turn ends. False when nothing runs there:
+   *  of it) it is held (steer queue) and sent when the turn ends. False when nothing runs there:
    *  send it now. */
   /** A slash command typed while `key`'s turn runs, done at once as Claude Code does it mid-turn: `/usage` and
    *  `/status` run beside the turn (`chat.command`, their answer shows above the running one) and `/model` opens the
-   *  header's picker (a pick then applies from the next turn). True when it was one of those; every other command
+   *  header's picker of that chat, a thread's own in a thread (a pick then applies from the next turn). True when it was one of those; every other command
    *  and any message wait in the queue as before. `/model` with an argument waits too: it is Hermes' own form. */
   const runNow = (key: string, bot: string, text: string, session?: string): boolean => {
     const c = state.chats[key];
@@ -2960,8 +2966,12 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
     if (!m) return false;
     const name = m[1].toLowerCase();
     if (name === "model") {
-      if (m[2].trim() || session) return false;
-      openModelPicker(bot);
+      if (m[2].trim()) return false;
+      // a thread whose model is not known yet (not read, or its first read failed) has no picker to open: the
+      // command waits, as any other does
+      if (session && (!c.loaded || (c.openError && !c.model))) return false;
+      // a thread's own picker (its header's), which changes that thread only
+      openModelPicker(session ? key : bot);
       return true;
     }
     void bridge.request("chat.command", session ? { bot, session, text: text.trim() } : { bot, text: text.trim() }).catch(fail);
@@ -3408,10 +3418,10 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
     try {
       const key = `t${Date.now().toString(36)}${(threadSeq += 1)}`;
       const r = await threadReq("thread.create", title === undefined ? { bot, key } : { bot, key, title });
-      const { model, provider, reasoning, ...row } = r;
+      const { model, provider, reasoning, reasoning_wire, reasoning_levels, ...row } = r;
       dispatch({ type: "thread.upsert", bot, row: { ...row, ...(title === undefined ? {} : { title: row.title || title }), last: now() / 1000 } });
       const ck = threadRoute(bot, row.thread);
-      dispatch({ type: "chat.opened", bot: ck, res: { session_id: row.thread, messages: [], running: false, model, provider, reasoning }, now: now() });
+      dispatch({ type: "chat.opened", bot: ck, res: { session_id: row.thread, messages: [], running: false, model, provider, reasoning, reasoning_wire, reasoning_levels }, now: now() });
       dispatch({ type: "ui.thread", bot, thread: row.thread });
       return row.thread;
     } catch (e) {
@@ -3603,27 +3613,10 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       if (row && !row.title && text.trim()) dispatch({ type: "thread.upsert", bot, row: { ...row, title: firstWords(text), last: now() / 1000 } });
       return sendFiles(key, { bot, session: thread }, text, files);
     },
-    async queueSendNow(id, which) {
-      const bot = botArg(which);
-      if (!bot || !heldRow(bot, id)) return;
-      dispatch({ type: "queue.front", bot, id });
-      // one interrupt, however often it is pressed; the turn's end sends this one first
-      if (!state.chats[bot]?.turn || interrupting.has(bot)) return;
-      interrupting.add(bot);
-      try {
-        await bridge.request("chat.interrupt", chatTarget(bot, botNames(state)));
-      } catch (e) {
-        fail(e);
-      } finally {
-        interrupting.delete(bot);
-      }
-    },
     async queueSteer(id, which) {
       const bot = botArg(which);
       const p = bot ? heldRow(bot, id) : null;
       if (!bot || !p || state.chats[bot]?.steering) return;
-      // a slash command is no text for the running answer: Send now instead (stop it, send this one first)
-      if (state.chats[bot]?.turn && p.wire.trimStart().startsWith("/")) return actions.queueSendNow(id, bot);
       // no turn to steer (it ended), or a message Hermes cannot take as a steer (files, a Reply there target):
       // it goes out next as a normal message
       if (!state.chats[bot]?.turn || p.files?.length || p.reply_to) {
@@ -3655,26 +3648,6 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       dispatch({ type: "queue.steered", bot, id, ok, now: now(), ...(unknown ? { unknown } : {}) });
       // a message typed while this one was steering: steered next, in order
       if (ok) steerNext(bot);
-    },
-    queueResend(id, which) {
-      const bot = botArg(which);
-      if (!bot || !unknownRow(bot, id)) return;
-      dispatch({ type: "queue.resend", bot, id });
-    },
-    queueEdit(id, which) {
-      const bot = botArg(which);
-      const p = bot ? heldRow(bot, id) : null;
-      if (!bot || !p) return;
-      held.delete(id);
-      dispatch({ type: "queue.drop", bot, id });
-      const typed = getDraft(bot).trim();
-      dispatch({ type: "ui.draft", bot, text: typed ? `${p.text}\n${typed}` : p.text });
-    },
-    queueDelete(id, which) {
-      const bot = botArg(which);
-      if (!bot || !(heldRow(bot, id) || unknownRow(bot, id))) return;
-      held.delete(id);
-      dispatch({ type: "queue.drop", bot, id });
     },
     async interrupt() {
       const bot = state.selectedBot;
@@ -3795,6 +3768,14 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       try {
         const current = await bridge.request("chat.set_model", { bot, ...change });
         dispatch({ type: "model.set", bot, current });
+      } catch (e) {
+        fail(e);
+      }
+    },
+    async threadSetModel(bot, thread, change) {
+      try {
+        const current = await bridge.request("chat.set_model", { bot, session: thread, ...change });
+        dispatch({ type: "thread.model", bot, thread, current });
       } catch (e) {
         fail(e);
       }
@@ -3946,7 +3927,11 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
     panelTerminal: (bot) => bridge.request("panel.terminal", { bot }),
     panelWorktrees: (bot) => bridge.request("panel.worktrees", { bot }),
     panelDiff: (bot, path) => bridge.request("panel.diff", { bot, path }),
-    readMedia: (bot, path, info) => bridge.request("media.read", info ? { bot, path, info } : { bot, path }),
+    // a thread's bubbles name their chat key (`fold:<bot>:<thread>`): the file is the bot's, asked as the bot
+    readMedia: (key, path, info) => {
+      const bot = chatTarget(key, botNames(state)).bot;
+      return bridge.request("media.read", info ? { bot, path, info } : { bot, path });
+    },
     runsList: (bot) => bridge.request("runs.list", { bot }),
     kanbanBoard: () => bridge.request("bots.kanban_board", {}),
     runsGet: (bot, run) => bridge.request("runs.get", { bot, run }),
@@ -4010,7 +3995,7 @@ export function createStore(bridge: BridgeLike, opts: StoreOptions = {}): Store 
       const t = text.trim();
       // /usage and /status during the thread's turn: at once, nothing queued (runNow)
       if (runNow(key, bot, t, thread)) return;
-      // typed while the thread's turn runs: the same steer queue as the main chat (held, ↵ ↓ × buttons, sent in order)
+      // typed while the thread's turn runs: the same steer queue as the main chat (held, sent in order)
       if (holdIfBusy(key, id, { text: t, wire: t }, { type: "local.user", bot: key, id, text: t, now: now() })) return;
       dispatch({ type: "local.user", bot: key, id, text: t, now: now() });
       const row = (state.threads[bot] ?? []).find((r) => r.thread === thread);

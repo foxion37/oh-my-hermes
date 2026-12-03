@@ -354,14 +354,14 @@ RULES = (
     "a Shell row's one restore line after a restart (above; `typeRestore`, the fourth writer to a terminal's"
     " pseudo-terminal), the keys that answer a terminal agent's dialog when the person clicks one of its options on its"
     " Needs-you card (below; `answerTermAsk`, the fifth and last writer)",
-    "types one line and Enter, once: `claude --resume <id>`, `codex resume <id>` or `omh`, made only from that fixed"
-    " program name and the checked UUID (`typeRestore`);",
+    "types one line and Enter, once: `claude --resume <id>`, `codex resume <id>`, `agy --conversation <id>` or `omh`,"
+    " made only from that fixed program name and the checked UUID (`typeRestore`);",
     "a key, paste or dropped file of the person's, a bot's prompt typed there first, or anything but the shell in front"
     " (a CLI the person's rc started, OMH's own auto-resume among them) drops the line, which is then never typed.",
     "and a fresh look at that terminal's foreground (`session_shell_in_front`: only the session id goes out, only whether"
     " the shell itself is in front, or that it cannot be told, comes back) finds the shell itself there,",
-    "A Shell row whose Claude Code or Codex had no id yet, and any other Shell row that was running, comes back paused, as"
-    " before.",
+    "A Shell row whose Claude Code, Codex or Antigravity had no id yet, and any other Shell row that was running, comes"
+    " back paused, as before.",
     "first for the foreground Claude Code process and, only when that has none, for the Claude Code processes under it,"
     " nearest first (at most 64).",
     "so a `CLAUDE_CONFIG_DIR` the person exports in their shell rc is not seen and such a row comes back paused.",
@@ -371,9 +371,9 @@ RULES = (
     " shown or sent; Windows does not do this.",
     "every 15 s after for as long as it stays there (a CLI can change its conversation without leaving the foreground),"
     " and keeps the latest answer:",
-    "With the row in `omher.resume` the Shell row keeps only which CLI is in its foreground, when it is `claude`, `codex`"
-    " or `omh`, and that UUID, and forgets both once the CLI leaves the foreground; a row put back by a restart keeps"
-    " what its line puts back until that CLI is in front again or the line is dropped.",
+    "With the row in `omher.resume` the Shell row keeps only which CLI is in its foreground, when it is `claude`, `codex`,"
+    " `agy` or `omh`, and that UUID, and forgets both once the CLI leaves the foreground; a row put back by a restart"
+    " keeps what its line puts back until that CLI is in front again or the line is dropped.",
     "Without the person's Allow, nothing a bot sent is typed.",
     "The sender name is what the requesting local process wrote in the request, and any process of the same OS user"
     " can write any name: omher shows it on the card and never treats it as proof of which bot asked.",
@@ -441,9 +441,9 @@ RULES = (
     " session, and never removes the main chat or a session the bridge did not create or list as a thread.",
     "Files the person attaches go to that same chat only, as bytes through Hermes' own `image.attach_bytes`,",
     "the bridge never opens the person's files.",
-    "on the person's press it may instead steer that chat's running turn through Hermes' own `session.steer` (`chat.steer`),"
+    "omher may instead steer it into that chat's running turn through Hermes' own `session.steer` (`chat.steer`),"
     " only in the main chat or a thread or folder chat the bridge created (the same chats `chat.send` takes, with that"
-    " chat's own execution generation) and never any other session,",
+    " chat's own execution generation) and never any other session;",
     "A steer Hermes refuses is sent as a normal message after the turn; the bridge never sends it another way.",
     "A bot that an automation delivers to (`deliver: bot-chat:<bot>` in `cron/jobs.json`) has its existing `Bot Chat`"
     " attached the same way, without the person opening it,",
@@ -837,13 +837,6 @@ RULES = (
     " history, files and Program Resume record go (unless the session is ending then, when they stay held and the"
     " question waits for the next start); Decide later (Esc) restores and removes nothing of them, and the question"
     " waits in Needs you and at the next start until it is answered.",
-    # rule 30 with rule 58's answer: what is open now
-    "A conversation open now is marked Running with where it runs: in a TERMINALS row of omher, which picking it opens"
-    " instead of starting a second CLI on the same id, or, for Claude Code only, in another terminal on this computer"
-    " when Claude Code's own list held it at the shell's last read of that list (rule 58's answer, used for at most 16"
-    " seconds; nothing is run for the mark, and with no answer nothing is said), where picking it does nothing,",
-    "Rule 30's list of past conversations also reads which conversation ids that last answer held, from the shell's"
-    " memory of it, to mark one open in another terminal; it runs nothing for that.",
     "omher holds one OS assertion against idle system sleep: `PreventUserIdleSystemSleep` on macOS, `ES_SYSTEM_REQUIRED`"
     " on Windows, nothing on Linux.",
     "It never prevents lid-close sleep or display sleep, needs no privilege, and the page sends edges only.",
@@ -3334,12 +3327,15 @@ class SessionsStartOnlyAllowListedAgents(unittest.TestCase):
         self.assertEqual(flags.count("=>"), 5)
 
     def test_an_antigravity_terminal_learns_only_the_conversation_its_own_process_holds_open(self) -> None:
-        # rule 50: only when the foreground is Antigravity, only Antigravity processes in its tree, only the exact
-        # conversations/<uuid>.db path inside the user's home (no link, no -wal/-shm, no other folder), only a UUID; no
-        # file is opened; the page sends only the session id; Windows: none. The per-folder cache is never read.
+        # rule 50: only when the foreground is Antigravity, only Antigravity processes in its tree, preferring the
+        # exact presence/<uuid>.lock path and falling back to conversations/<uuid>.db inside the user's home (no link,
+        # no -wal/-shm, no other folder), only a UUID; no file is opened; the page sends only the session id; Windows:
+        # none. The per-folder cache is never read.
         text = _flat(DOC.read_text(encoding="utf-8"))
-        self.assertIn("50. For a TERMINALS Antigravity CLI (`agy`) session that has no conversation id yet, the shell lists, when the page asks (`agy_conversation`, only the session id goes out), the open files of that session's foreground process and the processes under it (at most 64)", text)
-        self.assertIn("so a process only ever names its own conversation, also when several Antigravity rows run in one folder", text)
+        self.assertIn("50. For a TERMINALS Antigravity CLI (`agy`) session (or a TERMINALS Shell row with Antigravity in front), the shell lists, when the page asks (`agy_conversation`, only the session id goes out), the open files of that session's foreground process and the processes under it (at most 64)", text)
+        self.assertIn("preferring a path matching `<home>/.gemini/antigravity-cli/presence/<uuid>.lock`", text)
+        self.assertIn("falling back to `<home>/.gemini/antigravity-cli/conversations/<uuid>.db`", text)
+        self.assertIn("Each process therefore only ever names its own conversation, also when several Antigravity rows run in one folder", text)
         self.assertIn("No file is opened or read, and omher never writes any of Antigravity's files.", text)
         self.assertIn("an Antigravity terminal's the conversation file its own Antigravity holds open (rule 50)", text)
         self.assertIn("is started once more without it, keeps no id, and comes back paused after a restart as before", text)
@@ -3349,8 +3345,10 @@ class SessionsStartOnlyAllowListedAgents(unittest.TestCase):
         self.assertNotIn("agy_cache", fg)
         own = fg.split("pub fn agy_conversation(fg: u32, home: &Path)", 1)[1].split("\n}\n", 1)[0]
         for needle in ('Probe::default().agent(pid) == Some("agy")', "if !is_agy(fg) {", ".filter(|p| is_agy(*p))",
-                       ".flat_map(open_paths)", "agy_conversation_id(home, &p)", "tree.len() < TREE_MAX", ".min()"):
+                       ".flat_map(open_paths)", "agy_presence_id(home, p)", "agy_conversation_id(home, p)",
+                       "tree.len() < TREE_MAX", ".min()"):
             self.assertIn(needle, own)
+        self.assertLess(own.index("agy_presence_id(home, p)"), own.index("agy_conversation_id(home, p)"))
         self.assertIn("pub fn agy_conversation(_fg: u32, _home: &Path) -> Option<String> {\n    None\n}", fg)
         # a running agy its self-update deleted: macOS's exec path only after proc_pidpath fails with ENOENT, through
         # the same allow-list (agent_for_exe); the moved-aside name only as `agy.<digits>.old`
@@ -3361,12 +3359,17 @@ class SessionsStartOnlyAllowListedAgents(unittest.TestCase):
         self.assertIn('let digits = name.strip_prefix("agy.")?.strip_suffix(".old")?;', fg)
         self.assertIn("(!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(\"agy\")", fg)
         self.assertIn("Antigravity's self-update does with its running `agy`, macOS names none", text)
+        presence = fg.split("pub fn agy_presence_id(home: &Path, path: &Path)", 1)[1].split("\n}\n", 1)[0]
+        for needle in ('home.join(".gemini").join("antigravity-cli").join("presence")', "crate::past_chats::inside(&root, path)?",
+                       "let &[name] = parts.as_slice() else { return None };", 'name.strip_suffix(".lock")?',
+                       "crate::sessions::is_uuid(id).then(|| id.to_ascii_lowercase())"):
+            self.assertIn(needle, presence)
         accept = fg.split("pub fn agy_conversation_id(home: &Path, path: &Path)", 1)[1].split("\n}\n", 1)[0]
         for needle in ('home.join(".gemini").join("antigravity-cli").join("conversations")', "crate::past_chats::inside(&root, path)?",
                        "let &[name] = parts.as_slice() else { return None };", 'name.strip_suffix(".db")?',
                        "crate::sessions::is_uuid(id).then(|| id.to_ascii_lowercase())"):
             self.assertIn(needle, accept)
-        for body in (own, accept):
+        for body in (own, presence, accept):
             for banned in ("Command::new", "fs::write", "OpenOptions", "File::open", "read_to_", "remove_file", "read_dir", "open_record"):
                 self.assertNotIn(banned, body, banned)
         self.assertNotIn("agy_before", self.prod)
@@ -3375,10 +3378,11 @@ class SessionsStartOnlyAllowListedAgents(unittest.TestCase):
         self.assertIsNotNone(sig)
         self.assertEqual(sig.group(1).strip(), "shell: State<'_, Shell>, id: u32")
         self.assertIn("Ok(sessions.agy_conversation(id, &user_home()?).filter(|c| sessions::is_uuid(c)))", self.lib)
-        # the page asks for its own Antigravity row like a Codex row, with no per-folder hold-off
+        # the page asks for its own Antigravity, Codex and Claude Code rows continuously, with no per-folder hold-off
         ui = (UI_SRC / "sessions" / "sessions.ts").read_text(encoding="utf-8")
         conv = (UI_SRC / "sessions" / "termConv.ts").read_text(encoding="utf-8")
         self.assertIn('export const LEARNS: readonly Learner[] = ["codex", "agy"];', conv)
+        self.assertIn('export const TRACKS_ID: readonly Tracked[] = ["claude", "codex", "agy"];', conv)
         self.assertIn('export const GIVES_ID: readonly AgentId[] = ["claude", "gemini", "qwen", "grok", "copilot", "pi"];', conv)
         for gone in ("ONE_PER_FOLDER", "otherInFolder"):
             self.assertNotIn(gone, conv)
@@ -3772,14 +3776,9 @@ class TerminalAgentsLoginCpuResumePins(unittest.TestCase):
         self.assertIn("memo().lock().unwrap_or_else(std::sync::PoisonError::into_inner).running.remove(home);", state)
         lib = self._read("src-tauri", "src", "lib.rs")
         self.assertIn("async fn agent_state(shell: State<'_, Shell>, asks: Vec<agent_state::Ask>) -> Result<Vec<agent_state::Facts>, String> {", lib)
-        # rule 30's running mark: the last answer's ids from the memo (at most LIST_KEEP * 4, 16 s), nothing run
-        listed = state.split("pub fn listed_now()", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("at.elapsed() < LIST_KEEP * 4", listed)
-        for runs in ("list_for(", "list_with(", "run_list(", "launch_for("):
-            self.assertNotIn(runs, listed, runs)
-        self.assertIn("past_chats::mark_running(&mut rows, agent_state::listed_now().as_ref());", lib)
-        past = self._read("src-tauri", "src", "past_chats.rs").split("#[cfg(test)]", 1)[0]
-        self.assertIn('for r in rows.iter_mut().filter(|r| r.agent == "claude") {', past)
+        # the + menu lists no past conversation, so nothing reads the last answer to mark one open
+        self.assertNotIn("listed_now", state)
+        self.assertNotIn("past_chats_list", lib)
         # the status file's wait kind is one of two words, and only with `waiting`
         share = self._read("src-tauri", "src", "term_share.rs").split("#[cfg(test)]", 1)[0]
         self.assertIn('pub const WAITS: [&str; 2] = ["permission", "question"];', share)
@@ -4096,7 +4095,9 @@ class SessionFilesStayInOmhersFolder(unittest.TestCase):
         fg = (UI_SRC / "sessions" / "fgResume.ts").read_text(encoding="utf-8")
         line = fg.split("export function fgLine(", 1)[1].split("\n}\n", 1)[0]
         for needle in ('if (cli === "omh") return "omh";', "if (!isUuid(id)) return null;",
-                       'return cli === "claude" ? `claude --resume ${id}` : `codex resume ${id}`;'):
+                       'if (cli === "claude") return `claude --resume ${id}`;',
+                       'if (cli === "codex") return `codex resume ${id}`;',
+                       'return `agy --conversation ${id}`;'):
             self.assertIn(needle, line)
         self.assertIn("const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;", fg)
         # typeAllowed is called from one place only: termShare.ts's delivery (termDeliver.ts), started by the card's
@@ -4408,9 +4409,9 @@ class AnUncleanEndAsksWhatComesBack(unittest.TestCase):
 
 
 class PastConversationsAreOnlyRead(unittest.TestCase):
-    """Rule 30: the conversations Claude Code and Codex keep are listed and shown read-only, from their own files only,
-    with links and paths outside the CLI's home refused; a row's folder opens in the file manager or the person's own
-    terminal with no command; the asks count goes through Tauri's window calls."""
+    """Rule 30: the conversations Claude Code and Codex keep are read-only, from their own files only, with links and
+    paths outside the CLI's home refused, and never listed in the + menu; a row's folder opens in the file manager or
+    the person's own terminal with no command; the asks count goes through Tauri's window calls."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -4427,61 +4428,35 @@ class PastConversationsAreOnlyRead(unittest.TestCase):
         for banned in ("auth.json", ".credentials", "credentials.json", "config.toml", "settings.json", ".claude.json", "oauth", "token"):
             self.assertNotIn(banned, code.lower(), banned)
         # only these names under the CLI's home
-        self.assertEqual(sorted(set(re.findall(r'\.join\("([a-z_.]+)"\)', code))), ["archived_sessions", "projects", "session_index.jsonl", "sessions"])
+        self.assertEqual(sorted(set(re.findall(r'\.join\("([a-z_.]+)"\)', code))), ["archived_sessions", "projects", "sessions"])
 
     def test_links_and_paths_outside_the_home_are_refused_and_reads_are_bounded(self) -> None:
         inside = self.past.split("pub fn inside(", 1)[1].split("\n}\n", 1)[0]
         for needle in ("symlink_metadata(p)", "is_symlink()", "let real = p.canonicalize().ok()?;",
                        "let base = root.canonicalize().ok()?;", "real.starts_with(&base).then_some(real)"):
             self.assertIn(needle, inside)
-        self.assertIn("std::fs::symlink_metadata(p).map(|m| m.is_dir())", self.past)
         self.assertIn("const HEAD: u64 = 256 * 1024;", self.past)
         self.assertIn("const TAIL: u64 = 1024 * 1024;", self.past)
-        # a listing is bounded by work, not by a window of newest files: at most 20,000 files, 200 lines of a head, the
-        # last 128 KB for the last line, and it stops once the list is full
-        self.assertIn("const FILES_MAX: usize = 20_000;", self.past)
         self.assertIn("const HEAD_LINES: usize = 200;", self.past)
-        self.assertIn("const LAST_TAIL: u64 = 128 * 1024;", self.past)
         self.assertIn("let mut r = BufReader::new(f.take(HEAD));", self.past)
-        for fn in ("pub fn claude_list(", "pub fn codex_list("):
-            body = self.past.split(fn, 1)[1].split("\n}\n", 1)[0]
-            self.assertIn("if out.len() >= LIST_MAX + LIST_MARGIN {", body, fn)
-        self.assertIn("codex_rollouts(root, FILES_MAX)", self.past)
-        self.assertIn("if files.len() >= FILES_MAX {", self.past)
-        # every file read goes through inside(): the listings, the thread names, a rollout's id
-        for fn in ("pub fn claude_list(", "pub fn codex_list(", "fn codex_names(", "pub fn rollout_id("):
-            body = self.past.split(fn, 1)[1].split("\n}\n", 1)[0]
-            self.assertIn("inside(root, ", body, fn)
-        # a listed file is named by a UUID; nothing reads a conversation's messages for the page any more (picking one
-        # opens the CLI's own terminal, which shows its history)
-        self.assertIn("p.file_stem().and_then(|x| x.to_str()).is_some_and(is_uuid)", self.past)
-        for gone in ("pub fn messages(", "fn claude_messages(", "fn codex_messages(", "MSG_MAX"):
+        # every path a rollout's id comes from goes through inside()
+        self.assertIn("inside(root, ", self.past.split("pub fn rollout_id(", 1)[1].split("\n}\n", 1)[0])
+        # nothing lists the conversations or reads their messages for the page: the + menu offers none to continue
+        for gone in ("pub fn list(", "pub fn claude_list(", "pub fn codex_list(", "fn codex_names(", "pub fn checked_cwds(",
+                     "pub fn mark_running(", "pub struct PastChat", "pub fn messages(", "fn claude_messages(",
+                     "fn codex_messages(", "MSG_MAX", "session_index.jsonl"):
             self.assertNotIn(gone, self.past, gone)
-        self.assertNotIn("past_chat_messages", self.lib)
+        for gone in ("past_chats_list", "past_chat_messages"):
+            self.assertNotIn(gone, self.lib, gone)
         text = _flat(DOC.read_text(encoding="utf-8"))
-        self.assertIn("It refuses a symlink anywhere under those folders (except `conversation_state` below, which only stats names and"
-                      " follows links as the CLI does) and any file that is not inside that home once its links are resolved", text)
+        self.assertIn("A file it reads must be a real file, not a link, inside that home once its links are resolved (except"
+                      " `conversation_state` below, which only stats names and follows links as the CLI does)", text)
         self.assertIn("never opens a credential, token or config file of either CLI", text)
-        self.assertIn(
-            "for the folder the TERMINALS + menu starts in (the page sends that one folder, or none; a listing asked for"
-            " more than one is refused) or, when the person switches its list to All folders, for every"
-            " folder that agent keeps conversations for in that same home (every project folder under"
-            " `<claude config>/projects`, every rollout under `<codex home>/sessions`), each conversation's folder taken"
-            " from its own file.",
-            text,
-        )
-        self.assertIn(
-            "reads at most the first 256 KB (at most 200 lines) and the last 1 MB of a file (except as rule 70 says), opens at"
-            " most 20,000 files for one listing, newest first, and stops once the list is full",
-            text,
-        )
-        self.assertIn(
-            "the last line the person or the agent said in it (from the last 128 KB of its file), folder and age; picking"
-            " one opens a TERMINALS terminal of that agent in that folder continuing the conversation (`--resume <id>` for"
-            " Claude Code, `codex resume <id>` for Codex, rule 11), where the CLI shows its own history; a conversation whose"
-            " folder no longer exists starts nothing, and its row says so.",
-            text,
-        )
+        self.assertIn("omher does not list these conversations: the TERMINALS + menu offers no past conversation to continue.", text)
+        self.assertIn("it reads at most the first 256 KB (at most 200 lines) and the last 1 MB of a file (except as rule 70 says)", text)
+        for gone in ("The + menu lists each agent's recent conversations", "switches its list to All folders",
+                     "A conversation open now is marked Running", "Rule 30's list of past conversations"):
+            self.assertNotIn(gone, text, gone)
 
     def test_a_conversation_is_looked_for_by_name_only_before_a_terminal_continues_it(self) -> None:
         text = _flat(DOC.read_text(encoding="utf-8"))
@@ -4500,8 +4475,7 @@ class PastConversationsAreOnlyRead(unittest.TestCase):
             self.assertNotIn(banned, look, banned)
 
     def test_the_commands_take_only_an_agent_folders_and_an_id(self) -> None:
-        for cmd, params in (("past_chats_list", "agent: String, cwds: Vec<String>, all: bool"),
-                            ("conversation_state", "agent: String, id: String, account: Option<String>"),
+        for cmd, params in (("conversation_state", "agent: String, id: String, account: Option<String>"),
                             ("codex_conversation", "shell: State<'_, Shell>, id: u32"),
                             ("claude_conversation", "shell: State<'_, Shell>, id: u32"),
                             ("session_shell_in_front", "shell: State<'_, Shell>, id: u32"),
@@ -4511,14 +4485,11 @@ class PastConversationsAreOnlyRead(unittest.TestCase):
             self.assertIsNotNone(sig, cmd)
             self.assertEqual(sig.group(1).strip(), params, cmd)
         self.assertIn('matches!(agent, "claude" | "codex")', self.past)
-        # one folder, the one the + menu starts in, as the page sends it; more is refused, not cut down (the rule's
-        # sentence is pinned in test_links_and_paths_outside_the_home_are_refused_and_reads_are_bounded)
-        checked = self.past.split("pub fn checked_cwds(", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn("if cwds.len() > 1 {\n        return Err(", checked)
-        self.assertNotIn("take(", checked)
-        self.assertIn("let cwds = checked_cwds(cwds)?;", self.past.split("pub fn list(", 1)[1].split("\n}\n", 1)[0])
+        # the page asks for no list of past conversations (the + menu offers none to continue)
         page = (ROOT / "apps" / "omher" / "src" / "sessions" / "SessionsSection.tsx").read_text(encoding="utf-8")
-        self.assertIn(".pastChats(agent, folder ? [folder] : [], all)", page)
+        self.assertNotIn("pastChats", page)
+        host = (ROOT / "apps" / "omher" / "src" / "sessions" / "host.ts").read_text(encoding="utf-8")
+        self.assertNotIn("past_chats_list", host)
         # a TERMINALS Codex session's conversation is the rollout its own Codex holds open (rule 11): only a path in
         # the home, under sessions/YYYY/MM/DD/rollout-*-<uuid>.jsonl, and only its UUID; no file is opened
         rid = self.past.split("pub fn rollout_id(", 1)[1].split("\n}\n", 1)[0]
@@ -4807,6 +4778,35 @@ class MidTurnCommands(unittest.TestCase):
         store = (ROOT / "apps" / "omher" / "src" / "state" / "store.ts").read_text(encoding="utf-8")
         self.assertIn("const RUN_NOW = /^\\/(usage|status|model)(?=\\s|$)(.*)$/is;", store)
         self.assertEqual(store.count('bridge.request("chat.command"'), 1)
+
+    def test_a_threads_model_pick_reaches_that_thread_alone(self) -> None:
+        doc = DOC.read_text(encoding="utf-8")
+        self.assertIn(
+            "A thread's model picker is its own, in that thread's header: its `chat.set_model` names the thread as "
+            "`session`, which the bridge takes only for a chat of rule 3, and changes the model or reasoning level of "
+            "that one session through Hermes' own `session.mutate` (`model`, `reasoning`); the bot's main chat, its "
+            "other threads and its `config.yaml` are not touched, so a new thread still starts on the bot's model.",
+            doc)
+        ui = ROOT / "apps" / "omher" / "src"
+        store = (ui / "state" / "store.ts").read_text(encoding="utf-8")
+        # the page's two call sites: the main chat's (no session) and one thread's (that thread as session)
+        self.assertIn('bridge.request("chat.set_model", { bot, ...change })', store)
+        self.assertIn('bridge.request("chat.set_model", { bot, session: thread, ...change })', store)
+        # a thread's pick lands on that thread's chat only: never the bot's row or the main chat's picker state
+        case = store[store.index('case "thread.model":'):]
+        case = case[: case.index("case ", 10)]
+        self.assertIn("touchChat(state, threadKey(a.bot, a.thread)", case)
+        self.assertNotIn("bots:", case)
+        self.assertNotIn("models:", case)
+        thread = (ui / "threads" / "ThreadChat.tsx").read_text(encoding="utf-8")
+        self.assertIn("<Picker key={thread} bot={bot} chat={chat} thread={thread} />", thread)
+        # the bridge: one target rule for every chat op, and the only Hermes calls of the op are resume and mutate
+        src = BRIDGE.read_text(encoding="utf-8")
+        op = self._fn(src, ast.parse(src), "op_set_model")
+        self.assertIn("main, _chat = await self._target(conn, p)", op)
+        self.assertEqual(set(re.findall(r'_call\(conn, "([a-z._]+)"', op)), {"session.resume", "session.mutate"})
+        self.assertEqual(set(re.findall(r'operation="([a-z]+)"', op)), {"model"})
+        self.assertIn('await mutate("reasoning", {"effort": reasoning})', op)
 
 
 class BotThreads(unittest.TestCase):

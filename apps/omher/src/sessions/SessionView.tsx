@@ -20,15 +20,14 @@ import { Seg } from "../chat/model/Seg";
 import "../chat/model/model.css";
 import { ArrowUp, ChatIcon, ChevronDown, CloseIcon, ModelIcon, Popover, SearchIcon, TerminalIcon } from "../ui";
 import { composing } from "../lib/ime";
-import { levelLabel, levelOptions, modeHint, modeLabel, modesOf, queueOff, usageText } from "./controls";
-import type { SessionQueue } from "../chat/parts/Timeline";
+import { levelLabel, levelOptions, modeHint, modeLabel, modesOf, usageText } from "./controls";
 import { ownSetting } from "./ownSetting";
 import type { Bot } from "../lib/protocol";
 import { AgentMark } from "./AgentMark";
 import { fgName, TermRowMark } from "./TermRowMark";
 import { SessionFace } from "./SessionFace";
 import { agentDef, agentLabel, continues, GONE, isCustom, isGone, STOPS_BACKGROUND, draftOpen, folderChoices, folderName, hermesOnly, missingNote, opensAs, parentPath, sessionMode, termFallbackName, termMarkAgent, terminalNote, termStatus, tildePath, type AgentId, type OpenAs, type SessionRec, type Unseen } from "./agents";
-import { flowing, useTermFace } from "./termActivity";
+import { flowingShown, useTermFace } from "./termActivity";
 import { useAgentState } from "./agentState";
 import { usePendingRequests } from "./termShare";
 import { pickTitle } from "./titles";
@@ -167,25 +166,12 @@ function ChatPane({ rec, chatKey }: { rec: SessionRec; chatKey: string }) {
         : tr("ss.hasEnded", { agent: label });
   // one element per chat: the bubbles are memoized on it
   const face = useMemo(() => <SessionFace chatKey={chatKey} size={28} />, [chatKey]);
-  // steer queue sessions: the ↵ ↓ × buttons of an agent chat's waiting message (a Hermes folder chat has none)
-  const queue = useMemo<SessionQueue | undefined>(
-    () =>
-      takesFiles
-        ? {
-            off: (it) => queueOff(rec.agent, label, !!it.held, it.wait === "queued" && !it.steered),
-            // "send" is the bot chat's unknown-steer choice: an agent chat never offers it
-            pick: (lid, c) => void (c !== "send" && getSessions().queuePick(rec.id, lid, c)),
-          }
-        : undefined,
-    [takesFiles, rec.agent, rec.id, label],
-  );
   return (
     <div className="pane ss-chat" data-pane={chatKey} data-testid="session-chat">
       <Timeline
         bot={bot}
         face={face}
         connectionNotice={false}
-        queue={queue}
         onEditLast={ss.live[rec.id]?.rewind && rec.status === "running" && !chat?.turn ? () => void getSessions().rewind(rec.id) : undefined}
       />
       {rec.paused ? <Paused rec={rec} /> : ended && <Ended rec={rec} />}
@@ -861,7 +847,7 @@ function TermHeadState({ rec, unseen }: { rec: SessionRec; unseen: Unseen | unde
   const asked = usePendingRequests().some((r) => r.sessionId === rec.id);
   // what its Claude Code or Codex says it does (agentState.ts)
   const agentSt = useAgentState(rec.id);
-  const st = asked ? "bell" : termStatus({ status: rec.status, exitCode: rec.exitCode, busy: flowing(act, now) }, unseen, agentSt);
+  const st = asked ? "bell" : termStatus({ status: rec.status, exitCode: rec.exitCode, busy: flowingShown(act, now) }, unseen, agentSt);
   const [cls, key]: [string, Key] = st === "busy" ? ["running", "ss.working"] : st === "bell" ? ["running idle needs", "ss.needsYou"] : ["running idle", "ss.ready"];
   const text = tr(key);
   return (

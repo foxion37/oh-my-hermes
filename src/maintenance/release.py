@@ -495,7 +495,16 @@ SKILL_INDEX_LINE_CHAR_LIMIT = 99
 # 64613 -> 64743: omh_memory's consolidation action takes `resolve` (+130: a one-value enum and one description
 # clause), so a model that found nothing to change closes the brief instead of being served it every session.
 # Measured by per_turn_context.plugin_tool_schema_chars_by_tool() against base 447b8dd90. No headroom.
-PLUGIN_TOOL_SCHEMA_CHAR_LIMIT = 64743
+# 64743 -> 64877: omh_dag nodes take a contract (#3309): `forbidden` and `stop` (+134: two bare string-array
+# properties and their names in the description's field list), what the child must not do and when it stops and
+# reports. Measured by per_turn_context.plugin_tool_schema_chars_by_tool() against the schema before this change.
+# No headroom.
+# 64877 -> 65408: omh_ui (+531, the whole new schema) lets the model show a read-only A2UI Basic Catalog panel in the
+# OMH terminal instead of a Markdown table or a list in prose. Rejected: `<a2ui-json>` tags in the reply, which cost
+# nothing here but need a second parse of streamed text and give the model no schema to stay inside. The component
+# list is named once in the description; the tree rules live in the handler, which names a refused tree back.
+# Measured by per_turn_context.plugin_tool_schema_chars_by_tool(). Deferrable under tool search. No headroom.
+PLUGIN_TOOL_SCHEMA_CHAR_LIMIT = 65408
 # PRE_LLM_CALL_CONTEXT_CHAR_LIMIT, PRE_LLM_CALL_CONTEXT_FALLBACK_CHAR_LIMIT: moved with
 # their history to src/plugin_bundle/omh/turn_budget.py; imported at the top of this file.
 # 340000 -> 349637: three capability-skill sections were added by the domain

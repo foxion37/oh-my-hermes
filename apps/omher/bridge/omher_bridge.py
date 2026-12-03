@@ -1099,8 +1099,10 @@ MEDIA_TYPES = {
     "mp3": "audio/mpeg", "m4a": "audio/mp4", "wav": "audio/wav", "ogg": "audio/ogg", "pdf": "application/pdf",
     "zip": "application/zip",
 }
-# The main chat by title, and every elsewhere place (what `elsewhere.list` shows); never subagent rows.
-_MEDIA_SESSIONS = ("(s.title = ? OR s.source NOT IN ("
+# The main chat by title, the threads and folder chats omher made (their title starts with THREAD_PREFIX, compared
+# with instr so no LIKE wildcard reads into it), and every elsewhere place (what `elsewhere.list` shows); never
+# subagent or one-shot rows.
+_MEDIA_SESSIONS = ("(s.title = ? OR (instr(s.title, ?) = 1 AND s.source NOT IN (?, ?)) OR s.source NOT IN ("
                    + ",".join("?" * (len(LOCAL_SOURCES) + 2)) + "))")
 
 
@@ -1124,8 +1126,8 @@ def media_paths(text: str) -> list[str]:
 
 
 def media_named(profile_dir: Path, path: str) -> bool:
-    """True when an assistant message of the bot's main chat or one of its elsewhere sessions has a
-    `MEDIA:` line naming exactly *path*. state.db is opened read-only."""
+    """True when an assistant message of the bot's main chat, one of its omher threads or folder chats, or one of
+    its elsewhere sessions has a `MEDIA:` line naming exactly *path*. state.db is opened read-only."""
     import sqlite3
     db = profile_dir / "state.db"
     if not path or not db.is_file():
@@ -1137,7 +1139,8 @@ def media_named(profile_dir: Path, path: str) -> bool:
                 "SELECT m.content FROM messages m JOIN sessions s ON s.id = m.session_id"
                 f" WHERE m.role = 'assistant' AND instr(m.content, ?) > 0 AND {_MEDIA_SESSIONS}"
                 " ORDER BY m.id DESC LIMIT ?",
-                (path, BOT_CHAT_TITLE, *sorted(LOCAL_SOURCES), "subagent", "oneshot", MEDIA_SCAN)).fetchall()
+                (path, BOT_CHAT_TITLE, THREAD_PREFIX, "subagent", "oneshot", *sorted(LOCAL_SOURCES), "subagent",
+                 "oneshot", MEDIA_SCAN)).fetchall()
         finally:
             con.close()
     except sqlite3.Error:
@@ -11740,6 +11743,19 @@ class Bridge:
         return {"thread": chat.id, "title": chat.title, "cwd": chat.cwd, "started_at": chat.started,
                 "running": chat.in_turn, "needs": bool(chat.prompts or chat.batches), "message_count": 0, "preview": ""}
 
+    def _thread_model(self, conn: Conn, info: dict) -> dict:
+        """A thread's own model, provider and reasoning level, as Hermes' snapshot of that session says them (the
+        bot's where it names none: a thread starts on the bot's model and keeps it until the person picks another
+        for that thread, `chat.set_model` with its `session`). With them go what the route sends for the level and
+        the levels that route has, as `chat.set_model` answers them, so the thread's picker shows its own route's
+        levels and not the main chat's."""
+        model = str(info.get("model") or conn.bot["model"])
+        provider = str(info.get("provider") or conn.bot["provider"])
+        return {"model": model, "provider": provider,
+                "reasoning": str(info.get("reasoning_effort") or conn.bot["reasoning"]),
+                "reasoning_wire": str(info.get("reasoning_effort_wire") or ""),
+                "reasoning_levels": self._route_levels(conn, provider, model)}
+
     async def op_thread_create(self, p) -> dict:
         """A new thread for the bot: an empty Hermes session in ``cwd`` (an existing folder) or, without one, where
         the profile's own config starts it. ``key`` (optional) is the app's id for this press: a retry with the same
@@ -11786,9 +11802,7 @@ class Bridge:
                 chat.title = chat.title or name
             self._keep_chat(conn, chat)
             await self.emit("thread.added", conn.name, thread=chat.id, title=chat.title)
-        return {**self._thread_row(chat), "model": str(info.get("model") or conn.bot["model"]),
-                "provider": str(info.get("provider") or conn.bot["provider"]),
-                "reasoning": str(info.get("reasoning_effort") or conn.bot["reasoning"])}
+        return {**self._thread_row(chat), **self._thread_model(conn, info)}
 
     async def op_thread_list(self, p) -> dict:
         """The bot's threads, newest first: its `omher · ` sessions Hermes still lists (archived ones it does not),
@@ -11881,9 +11895,7 @@ class Bridge:
             chat.lost_turns, lost, waiting = pending_turns(snap, seen=chat.queued_seen)
             result = {"thread": tid, "session_id": tid, "title": chat.title, "cwd": chat.cwd,
                       "messages": chat_messages(snap.get("messages"), running=running) + waiting, "running": running,
-                      "lost": lost,
-                      "model": str(info.get("model") or conn.bot["model"]), "provider": str(info.get("provider") or conn.bot["provider"]),
-                      "reasoning": str(info.get("reasoning_effort") or conn.bot["reasoning"])}
+                      "lost": lost, **self._thread_model(conn, info)}
             prompts = [x for x in (snap.get("prompts") or []) if isinstance(x, dict) and x.get("prompt_id")]
             asks = [x for x in (snap.get("open_requests") or [])
                     if isinstance(x, dict) and x.get("method") == "clarify" and isinstance(x.get("id"), str)]
