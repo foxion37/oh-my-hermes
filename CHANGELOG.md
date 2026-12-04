@@ -4,48 +4,221 @@ All notable changes will be documented here.
 
 ## Unreleased
 
-- **omher: the TERMINALS `+` menu no longer offers "Continue a conversation", and a plain shell terminal is named
-  Terminal.** The menu now lists only Terminal and the agents: the Claude Code and Codex rows that opened a picker
-  of their past conversations are gone, along with the shell's `past_chats_list` command and the listing code only it
-  used. The read-only conversation checks that terminal restarts, rule 58 and the move to another computer use stay.
-  A bare shell's row, its details and its split-pane name read "Terminal" (ja "ターミナル") instead of "Shell"; ids
-  and the `Shell ▸` picker are unchanged. (`apps/omher/src/sessions/SessionsSection.tsx`,
-  `apps/omher/src-tauri/src/past_chats.rs`, `apps/omher/src/sessions/agents.ts`, `docs/OMHER-BOUNDARY.md` rule 30)
-- **omher: Antigravity, Claude Code and Codex terminals keep auto-resuming across idle periods, subagents, Shell rows
-  and conversation switches.** Antigravity (`agy`) closes its conversation `.db` after ~30 seconds of idle time and
-  opens subagent `.db` files that could sort ahead of the main conversation; `agy_conversation` now prefers
-  `<home>/.gemini/antigravity-cli/presence/<uuid>.lock` (held open for the main conversation while idle and never for
-  subagents) and falls back to `conversations/<uuid>.db`. Shell rows now also restore a foreground `agy` with
-  `agy --conversation <id>`, and dedicated Claude Code, Codex and Antigravity rows continuously track their live
-  conversation id every 15 seconds so `/resume`, `/clear` and `/new` update the saved id (resetting `used` and
-  `agentTitle` on switch so a fresh `/clear` is not marked gone on restart, and never clearing a kept id on `null`).
-  (`apps/omher/src-tauri/src/fg.rs`, `apps/omher/src/sessions/termConv.ts`, `apps/omher/src/sessions/fgResume.ts`,
-  `apps/omher/src/sessions/sessions.ts`, `apps/omher/src/sidebar/restartRisk.ts`)
+## 5.0.3 - 2026-12-04
 
-- **omher: a picture or video the bot sends has Open and Show in Finder, and it plays in a thread too.** In the
-  desktop app a picture or video from a `MEDIA:` line now has one quiet row under it, as Codex shows a file it made:
-  name, size, Open (its own app), Show in Finder / Explorer and Copy path, through the same `open_media` that only
-  opens a file the bridge just served. A browser, a bot over SSH and remote-only mode keep the bare tile. A file the
-  bot names in a thread or folder chat omher made (its title starts with `omher · `) is now served as one in its main
-  chat: `media.read` found only the main chat and elsewhere sessions, so a clip a bot rendered in a thread showed
-  "Couldn't load file", and a thread's bubbles asked with the thread's chat key instead of the bot's name. Subagent
-  and one-shot rows stay out, and the prefix is compared with `instr`, not `LIKE`.
-  (`apps/omher/src/chat/parts/Media.tsx`, `apps/omher/src/state/store.ts`, `apps/omher/bridge/omher_bridge.py`,
-  `docs/OMHER-BOUNDARY.md`)
+- **TUI: `omh_ui` can show a bar chart docked above the composer.** A standalone `Chart` (a title and 1-30
+  ordered `{label, value}` points) docks after a successful call. Click a range, or press ←/→ on an empty draft, to
+  switch between the last 7, the last 14 and all points on a fixed scale; Ctrl+O zooms, and Esc, a sent prompt or a
+  `clarify` leaves a static snapshot of the selected range in the transcript. Range changes never contact Hermes.
+  During a turn Esc still interrupts on the first press and keeps the snapshot. (#3367 by @DanRioDev)
 
-- **omher: a thread's header has the right-panel button.** A thread showed its bot's model control but not the
-  button that opens the right panel (Details, Plans), so the panel was reachable from a thread only by ⌘. and the
-  bot's plans could not be watched beside the thread doing the work. The thread header now carries the same
-  `PanelButton` as the main chat, right of the model control, with the live dot while the bot's subagents work.
-  (`apps/omher/src/threads/ThreadChat.tsx`)
+- **TUI: a Hermes Desktop theme and launch look.** `omh theme use desktop` (or `/theme desktop`) colours the TUI
+  like Hermes Desktop's redesigned shell: white text, the brand blue's ink for accents, navy-blue rules, and its
+  green, amber, orange and red status inks. `/theme desktop-navy` selects the matching launch look: the logo sweeps from
+  white into blue, the card is drawn with rules and no side edges, and with the living wallpaper on the screen sits
+  on the shell's navy (`#0B0B24`) with one thin line low on the right that runs from blue through red to yellow, as
+  under that app's composer, and a light going along it. On a light
+  terminal the look is navy ink into the brand blue on a faintly blue white. The theme and
+  the look are separate choices, as with the others; the navy, the white, the blue and its ink, the violet,
+  the status inks and the line's red and yellow are from the desktop app's `raw.css` in NousResearch/hermes-agent
+  (MIT, Copyright (c) 2025 Nous Research), and the rules, the selection and diff bands, the logo's in-between steps
+  and the light ground are OMH's own values set beside them. Two of the theme's status colours are that shell's
+  moved a step: the warning amber is deeper, so the band behind a warning choice shows on a cream terminal, and
+  the done green is turned toward yellow, so an agent named in teal does not read as done. Looked at as rendered screens from the test
+  terminal, dark and light; not run in a real terminal emulator here. (`src/omh/skins/omh-desktop.yaml`,
+  `src/omh/skin_pack.py`, `src/tui/theme.py`, `src/tui/wallpaper.py`, `src/tui/launch_card.py`,
+  `src/tui/launch_picker.py`)
 
-- **omher: each thread has its own model.** A thread's header now holds the same model and reasoning control as the
-  bot's main chat. A thread still starts on its bot's model; a pick there changes that thread only, through
-  `chat.set_model` with the thread as `session` (Hermes' own `session.mutate` on that session), and leaves the main
-  chat, the bot's other threads and the model a new thread starts on as they were. The levels offered are those of the
-  route the thread runs on, and a bare `/model` typed during a turn of a thread that has been read opens that thread's
-  control. (#3341) (`apps/omher/src/threads/ThreadChat.tsx`, `apps/omher/src/chat/model/ModelPicker.slot.tsx`,
-  `apps/omher/bridge/omher_bridge.py`)
+- **TUI: `/queue` shows the inputs Hermes still holds after a gateway restart, and lets you clear them.** A restarted
+  shared gateway can keep a turn it lost and the inputs queued behind it, and refuses a model switch or a session
+  delete until that turn is settled; the TUI said "Nothing is queued" because its own queue was empty. `/queue` now
+  lists what Hermes holds under **Held by Hermes**, apart from the lines queued in this terminal (each list has its
+  own numbers; a number in a command is always Hermes' list). `/queue cancel N` cancels a queued input and
+  `/queue discard N` settles a lost turn without sending its text again; discarding can start the inputs behind it,
+  so cancel the unwanted ones first. A command acts on the entry that was listed, never on whatever now has that
+  number, and after a missed stretch of events `/queue` has to be run again first. While a lost turn holds the
+  session, a new prompt stays in the draft, a line queued here is not sent, and the session does not continue by
+  itself. A refused `/model` switch or delete says to run `/queue`; nothing is retried for you. The legacy stdio
+  gateway keeps only its local queue and says so. Not addressed: a prompt of your own that Hermes queued with no turn
+  running ahead of it, then cancelled, can leave the TUI showing a turn as pending until the session is reopened.
+  Checked against Hermes `403e210`'s own code and by tests; not run against a live gateway restart here. (#3380 by
+  @TyphooN-) (`src/tui/pending_queue.py`, `src/tui/app.py`, `src/tui/gateway_contract.py`,
+  `src/tui/attach/gateway_attach.py`)
+
+- **Hermes Desktop: in the redesigned shell the OMH pane reads as part of the app, and leads with the run.** The
+  pane and the DAG page there looked like a dashboard pasted into the app: tracked all-caps mono labels, tinted
+  pills, emoji tiles, a filled card around each section, a hue for every state, and a token count as the first
+  thing on screen while the graph sat two screens down. Under the redesigned shell's gate they now draw text on the
+  panel's own surface: sentence-case labels in the app's face, figures in the same face with tabular digits (a link's address and
+  the graph's arrows stay mono), no filled card, pill or emoji tile, and three inks (the app's text, its brand for what runs now, its error ink for
+  what failed; done, waiting and parked are shades of the text). The sections come in the order DAG, agents, plan,
+  caught, usage. Usage starts folded to one line with its tokens and cost in the header, the DAG's figures and stats
+  start off (the View menu turns them on; each shell keeps its own View choices, so one shell's defaults are never
+  read as the other's choice), node cards drop their token bars, and the run's
+  line says its counts in words (`name: 1 running, 2 failed`). An agent row drops its id (the hover card keeps it).
+  In either shell: a model's name is led by the mark of the company behind it (Claude, OpenAI, Gemini, DeepSeek,
+  Grok, Kimi, GLM, Qwen, Mistral, Llama, and Ollama or OpenRouter by provider) on agent rows, node cards, the stats
+  rows and the page's model fact, drawn in the text's colour. The mark is read from the model on record, never from an assignee's or a lane's
+  name, it is decoration beside a full model name and is named for assistive tech only where the name is cut
+  short, and nothing is drawn for a model with no known mark;
+  on the DAG page a node's detail draws no row for a fact nobody recorded; and a chat row's chip leads with the
+  failed count in the error ink when the run has failed nodes, and names it for assistive tech. The marks are Lobe
+  Icons' static SVG paths (MIT), the ones omher already draws. Apart from those three, the classic shell's pane
+  keeps the OMH TUI's order and look: every rule of the redesign sits behind the shell's gate, member by member. Looked at in the real app (Hermes `403e210`, a sandbox home with
+  a made-up store), redesigned shell, dark and light: the pane, the page with a node open, the chat list. The pane
+  for that store is about 1.8 window heights where it was about 2.5. An independent review found seven gated rules whose second selector had no gate and so restyled the classic
+  shell; they are gated now and a test splits every selector list. Not checked: the classic shell in the app after
+  that fix, a model mark other than Claude's in the app (the store has Claude models only; the rules and the paths
+  are tested), Korean and Chinese wording in the redesigned
+  shell (the shell's own section names are English only), a keyboard-only pass, and the pane's order under a real
+  shell switch without a reload. Not done, from the two critiques this followed: a named list of the failed and
+  parked nodes with their reasons at the top of the pane, a retry or copy-error action (OMH has no such call from
+  Desktop), a mark of its own for a parked node on the pane's card, and chat titles in the page's list.
+  (`src/plugin_bundle/omh/desktop/plugin.js`)
+
+- **Hermes Desktop: the pane and the DAG page read a dag-ulw run again the moment `omh_dag` writes it.** Both showed
+  a change at their next poll, up to 2 seconds late while a run moved and up to 5 at rest. After a call that changed a
+  run's record, `omh_dag` now makes one in-process call into Hermes' plugin event API
+  (`hermes_cli.plugin_events.broadcast_plugin_event`), which Hermes delivers as `plugin.omh.dag.changed` to the
+  Desktop windows connected to that process. The payload is three identifiers (session key, run id, session id) and
+  the Desktop half does not read it: on the event it reads `/hud`, `/runs` and the picked run's `/run` again, as it
+  would at a tick. Once one event has arrived in a window, the page's two reads fall back from every 2 or 5 seconds
+  to every 15; the pane's `/hud` keeps its interval, since usage and agent rows change without an `omh_dag` call. An
+  event that lands while the list is being read is followed by one more read, and a hidden window reads nothing (its
+  queries are marked old and read when it is shown). OMH opens no connection and starts no thread or timer for this.
+  The call is made only in a process that already runs Hermes' gateway server: in `hermes chat`, cron or a
+  messaging gateway Hermes' API would import that server to deliver, with the side effects of that import, for an
+  event no window there could receive. A Hermes without the event API, a chat driven from such a process, a pause
+  or resume from the OMH TUI and a child that ends before the head settles it send nothing, and the timers cover
+  them. Hermes writes the event to each window in turn and can wait up to its own write timeout (10 seconds) for
+  each when its event loop is stalled, so an `omh_dag` answer can be late by that much there; OMH adds no thread to
+  avoid it. Checked under node (the listener, the stale read, the
+  hidden window's list and queries, an SDK without the shared query client) and in the real app (Hermes `403e210`, a sandbox home):
+  with the event sent from inside the backend process by a harness-only route, an edit to a run file showed on the
+  page in about 45 ms and in the pane in about 90 ms, and without the event the page had not shown it after 5
+  seconds. Not checked: `omh_dag` itself sending the event in a live agent turn in Desktop (the sandbox runs no real
+  model turn; the tool's side is covered by `tests/test_desktop_dag_events.py`), and the turn-isolation child's relay.
+  (`src/plugin_bundle/omh/desktop_events.py`, `src/plugin_bundle/omh/tools/dag_tool.py`,
+  `src/plugin_bundle/omh/desktop/plugin.js`)
+
+- **Hermes Desktop: a DAG page lists the dag-ulw runs of every chat, and a chat's row shows its live run.** The pane
+  draws the focused chat's one graph in a side column, so a run of another chat, or a node's attempts and handoff,
+  had no place to be read. On a Desktop whose plugin SDK has the routes, sidebar nav and session row areas, the plugin
+  now adds a page with a rail entry named DAG. Its left column lists the runs of every chat, live ones first and then
+  the earlier ones, each a row with its state, title, chat, done/total and when. Beside it is the picked run: its
+  goal, state, counts, verdict and criteria, and the pane's own graph at the page's width. A picked node opens beside
+  the graph (under it in a narrow window) with its role, model and provider, every attempt with its outcome, times
+  and summary, the handle and wake time it is parked on, its handoff text (saying when it is cut or absent), the pull
+  requests it named and a button into the child's chat. Only an `https:` address without credentials is a link, and
+  it opens through the app's external-link call; any other address is plain text. A chat with a live run carries a
+  small done/total chip on its sidebar row that opens the page on that run, and the pane's DAG head links to the
+  page. The list and every row share one `/runs` read, every 5 seconds and every 2 while a run is moving, with no
+  timer while the window is hidden or nothing reads it. A Desktop without those SDK exports keeps the pane and the
+  status item as before. Checked under node against shimmed SDKs (all of the areas, no row area, no `host.navigate`):
+  what registers, the list's order, each empty, loading and error state, the node detail, a refused link, the chip,
+  the one poll and Esc inside the node's detail. The page reads two new read-only routes of the plugin's backend, `/api/plugins/omh/runs` (the
+  runs across chats, newest change first, bounded) and `/api/plugins/omh/run` (one run with its criteria, verdict,
+  nodes, attempts, parks, handoffs and links); a run or session name from the client is checked as one path
+  component, no link is followed, and a handoff is capped at 8 KB with its link targets made inert. A handoff is opened without
+  waiting, so a named pipe put where one goes is refused and does not hold the request. Also looked at in
+  the real app (Hermes `403e210`, a sandbox home with a made-up store): the page, the rail entry, the chip and a
+  picked node, in the redesigned shell light and dark at two window widths and in the classic shell dark. Not
+  checked: a keyboard-only pass, and a Desktop that has the OMH agent half loaded (the sandbox has the dashboard half
+  only). A node's card on the page shows no time or tokens, since `/run` carries no usage. The list is the 50 runs written
+  most recently: a paused run older than those is not listed and gets no chip, and the page says the list was cut. A chat whose id moved on
+  by compression may get no chip, since `/runs` names the session that owns the run and the row names the chat's
+  stored id. (`src/plugin_bundle/omh/desktop/plugin.js`, `src/plugin_bundle/omh/desktop_runs.py`,
+  `src/plugin_bundle/omh/dashboard/plugin_api.py`, `src/plugin_bundle/omh/handoff_text.py`)
+
+- **Hermes Desktop: a running subagent's row in the OMH pane no longer repeats the app's own.** While a subagent
+  Hermes started itself runs, the app's composer lists it with its goal, a ticking clock, its transcript and its
+  controls. The pane's AGENTS row beside it showed the same goal and a second clock, and cut the one thing the app
+  does not show, the route: at the side panel's 282px it read `category:unspecified-high(claude-sonn…`. A native
+  subagent's row now writes its route in full (it wraps) and, while it runs, its tokens where the clock was (its
+  time, while it has no token count); a finished one, which the app's composer no longer lists, keeps its time. Rows OMH dispatched (Maestro, Kanban) are unchanged,
+  and the hover card still has every figure. Checked in the real app with a fixture of one running and one finished
+  subagent, in the redesigned shell, light and dark. (`src/plugin_bundle/omh/desktop/plugin.js`)
+
+- **Hermes Desktop: the OMH pane reads as one of the redesigned shell's own panes.** Hermes Desktop's redesign
+  (2026-12-03, on by default) put the pane in its right side panel still in the classic look: a plum and peach palette
+  inside a navy shell, its own font, boxed cards with coloured edges and an animated ring on a running node; and at
+  the panel's 282px a model name was cut to one letter and the DAG stacked in one column. Under that shell the pane
+  now takes the shell's own roles: its body and mono fonts, hairlines, ink for labels, its one blue for what runs,
+  its status colours, radius by role, fills where the classic look draws a box, a plain edge on a running node, and a
+  neutral edge on a finished one. A pane under 300px wraps a section's controls under its title, gives the stats
+  table's model its own line, lists the token split in one column and keeps two nodes of a layer side by side. The
+  classic shell reads as before. Where the redesign says Chats the pane says chat (a wording layer handed to the
+  app's plugin i18n, English and Chinese), and the pane's tab is titled OMH. Checked in the real app (Electron, built
+  from Hermes `403e210`) in both shells, light and dark; only the plugin door is used, no host file is touched.
+  (`src/plugin_bundle/omh/desktop/plugin.js`)
+
+- **omher 1.2.7.** A bot's row says whether it is working, finished or stuck, each thread has its own model, the Diff
+  tab takes line comments for an agent, a Hermes colour set, a first run with no shell command in view, and terminal
+  agents that keep resuming.
+  - **Bots and chats:** a bot reads as working, finished or stuck at a glance, and clicking no longer makes lists jump
+    or flash; the activity log says what the bot did, and a turn with failed steps no longer folds as done; a
+    background completion the bot already reported folds into one quiet line; messages sent during the last answer no
+    longer disappear as unread steers; a slow chat or thread read no longer fails while the bridge is still answering;
+    a place's last answer is found without opening every row that place saved;
+    a picture or video the bot sends has Open and Show in Finder and plays in a thread; a bot that needed this
+    computer's screen offers to turn computer use on in the chat; the jump pill no longer covers log lines, a waiting
+    message shows a clock, and the × ↵ ↓ buttons before it are gone (#3373, #3354, #3372, #3359, #3337 carrying #3324
+    by @brixtonpham, #3344, #3369, #3356, #3348, #3388).
+  - **Threads and subagents:** each thread has its own model and reasoning control, and its header has the right-panel
+    button; a thread the bot opens starts with the bot's task card; the subagent card says what each subagent is doing
+    and shows it moving; "Open as chat" on a subagent row works in a thread and in a folder chat; Plans says where each
+    plan came from, quiet helpers are not failures, and port chips drop agent ports (#3341, #3344, #3355, #3391, #3382,
+    #3363, #3357).
+  - **Terminals:** Antigravity, Claude Code and Codex terminals keep auto-resuming across idle periods, subagents,
+    Shell rows and conversation switches; any program can say it works, waits, finished or failed on its row
+    (OSC 7501); `omher ls [--json]` lists what runs, for agents and scripts; rows are named by their conversation, and
+    a plain shell is named Terminal; the `+` menu no longer offers "Continue a conversation"; a working row's spinner
+    no longer flickers off in a quiet pause; running sessions show in omher's violet; hiding many terminals at once no
+    longer freezes the window; many open terminals are measured in the real macOS app window, and a small CI bench
+    stops those fixes from regressing; a device selector opens a terminal on another computer, a machine without
+    Hermes can be saved as an SSH-only terminal peer, and remote terminals group by machine; hovering a local picture,
+    GIF or video path in a terminal previews it, and GIFs and videos play inline (#3332, #3360, #3352, #3346, #3349,
+    #3345, #3366, #3325).
+  - **Diff, colour and first run:** comment on lines in the Diff tab and hand them to an agent; a seventh colour set
+    after the Hermes Agent desktop app; a person with no Hermes reaches the bot's chat by pressing buttons (#3360,
+    #3371, #3368).
+  - **For contributors:** CONTRIBUTING.md has a section on working on the omher desktop app, and the UI-to-bridge
+    protocol is documented with ops that can only grow (#3360).
+
+- **Brand assets and internal names are marked: the Kami mascot and the oh-my-hermes and omher logos are outside the MIT grant, and omher fixtures use neutral names.** `apps/omher/THIRD_PARTY_NOTICES.md` gains a Trademarks section for the vendor marks and the project's brand assets, every README links it from its License line, `package.json` and `Cargo.toml` declare `MIT`, the stray `apps/omher/1/` screenshots are removed, and test fixtures no longer carry internal channel, bot and host names.
+
+- **dag-ulw: a run no longer sits idle on a wait nobody listens for, and a short node is not held back by a longer
+  sibling.** A local reading of 86 stored runs and their 602 child sessions on one machine (2026-10-25 to 2026-12-01,
+  not a committed artifact) showed four places where a run lost wall time with no child working. A parked node went
+  out again only when a later turn happened to call `ready` after its `wake_at` (half of 35 resumed parks more than 18
+  minutes late): settling a node parked now says how to arm the wait with a Hermes background process that notifies,
+  and `omh_dag action=ready run=<run> node=<id> handle=<handle>` hands the node out when that notice comes, before
+  the deadline. A notice that comes late (the node already went out, or is parked on another wait by now) wakes
+  nothing and the call goes on as a plain `ready`. Children slept or polled through waits they could not shorten (a
+  CI run, a long background job), because nothing told them a wait can be handed back: every task now says to write
+  a `PARKED:` line into the handoff and stop when a wait would run past about ten minutes (handing a background
+  process of its own to the parent first, since Hermes ends a child's processes with the child), and the attempt
+  that resumes is pointed at that handoff. A one-shot session's tasks do not say it: no later turn would resume
+  the park. Since every park now leaves a handoff, `accepted` is refused as
+  `handoff_parked` while the file still has that line (a file on this host; one inside a Docker or SSH terminal is
+  not read for it). Hermes answers a `delegate_task` call once, when its slowest task ends, so the nodes of one
+  category now go in calls of their own wherever they release different work, as far as the session's free slots
+  allow (a slot taken this way is one another run of the same session does not find free); with
+  `delegation.independent_completions` on, or in a one-shot session, the calls are as before. And every node of a
+  run with criteria reads them in its task (an exported coding unit too), not the verify node alone: half of the
+  verify nodes had failed their first attempt. OMH still starts no timer and no process. On a messenger, a layer
+  whose nodes release different work is now more than one post.
+  (`src/plugin_bundle/omh/dag_run.py`, `src/plugin_bundle/omh/tools/dag_tool.py`, `src/skills/dag_ulw_skill.py`)
+
+- **A PR delivery refusal is recorded, and `show --json` lists the recent opened PRs and refusals.** When the PR
+  delivery gate refuses a forge command in a session nobody can answer, the tool hook now writes one row to
+  `blocked-<digest>.jsonl` beside the opened-PR record: time, session, tool, the refused text with secret-named
+  assignments (`GH_TOKEN=...`) and GitHub tokens (`ghp_`, `github_pat_`) masked and cut to 200 characters, and the
+  refusal message cut to 300. The file keeps its newest 500 rows. A write that fails is counted by type and the
+  refusal stands unchanged; a model's file-tool write into the file is still refused by `evidence_store_guard`.
+  `omh capability-policy pr-delivery show --json` gains `recent_opened` and `recent_blocked` (newest first, at most
+  20 each), and the text output one count line each. (`src/plugin_bundle/omh/pr_delivery.py`,
+  `src/plugin_bundle/omh/hooks/tool_hooks.py`, `src/commands/pr_delivery.py`)
 
 - **dag-ulw: a node can say what its child must not do and when it stops, and settle no longer accepts a child
   that only ran out of budget.** A node takes `forbidden` and `stop` (up to 8 one-line entries each); the child gets
@@ -59,22 +232,17 @@ All notable changes will be documented here.
   status as before. Metadata only: no child summary is kept. (#3309)
   (`src/plugin_bundle/omh/dag_run.py`, `src/plugin_bundle/omh/tools/dag_tool.py`, `src/plugin_bundle/omh/delegation_ledger.py`)
 
+- **`omh memory list --json` shows the whole memory store in one read-only call.** It lists reviewed records, pending
+  candidates and archived records with pin marks as `omh_memory_list/v1`, newest updated first, filtered by `--include`,
+  `--query` (NFKC, case-insensitive over summary, subject and tags) and `--limit` (default 500, max 2000). It reads the
+  store files and `pins.json` only: no recall path, no `usage.json` or `served.json` write. A file that will not parse is
+  counted in `skipped` and its content is never printed.
+  (`src/workflows/memory_list.py`, `src/commands/memory.py`, `src/commands/memory_parser.py`)
+
 - **GPT-5.6 Sol costs out at its list price again.** OpenAI's model page, re-read 2026-12-02, lists $5 / $30 per
   million tokens (cached input $0.50); the $4 / $20 promotional card OMH carried ran through 2026-11-21 and is gone.
   Estimates for runs on `gpt-5.6-sol` with no recorded cost rise by 25% on input and 50% on output. The id is in no
   shipped chain; a chain you set yourself can still name it.
-
-- **omher: a slow chat or thread read no longer fails while the bridge is still answering it.** The bridge now
-  owns a read's lifetime: overlapping `chat.open`/`thread.open` for one chat join the read in flight (one
-  `session.resume`), each gateway RPC is bounded on its own, and the overall bound follows the phases the read
-  actually runs, so the app's dead-link timer (now 300 s) only catches a bridge that is gone. Fixes #3281.
-  (#3324 by @brixtonpham) (`apps/omher/bridge/omher_bridge.py`, `apps/omher/src/state/store.ts`)
-
-- **TUI: `/diff [unstaged|staged]` opens a read-only pager on the session workspace's Git diff.** `s` toggles
-  staged/unstaged, `r` refreshes, `q`/`Esc` closes; it runs during a turn, sends nothing to Hermes and never
-  mutates Git state. It reads only the active session's own `cwd` and refuses a `clean`/`process` filter driver
-  that the worktree binds to a tracked path (a globally installed but unbound Git LFS does not refuse).
-  (#3333 by @DanRioDev) (`src/tui/diff_pager.py`)
 
 - **TUI: `/diff [unstaged|staged]` opens a read-only pager on the session workspace's Git diff.** `s` toggles
   staged/unstaged, `r` refreshes, `q`/`Esc` closes; it runs during a turn, sends nothing to Hermes and never
@@ -94,33 +262,6 @@ All notable changes will be documented here.
   card, not the 50% promotion) and Meta Muse Ember (0.10/0.50 up to 200K input tokens) get price rows from each
   vendor's own pricing page. All stay in no shipped chain, with no contract and no calibration; Ergo keeps the
   generic block. (#3343) (`src/coding/model_routing.py`, `src/plugin_bundle/omh/hermes_delegation.py`, `MODEL_OPTI.md`)
-
-- **omher: running sessions show in omher's violet, not yellow.** The thin lane on a running terminal row, its
-  spinner, the running dots, a working thread's spinner and the folder's changed-file count now take the brand
-  violet (the wordmark lavender `--w1` on dark, the logo violet `--l1` on light, 4.5:1 on the light sidebar) instead
-  of the warning yellow. Waiting-on-you amber, errors and the accent stay as they were. (#3345)
-  (`apps/omher/src/sessions/sessions.css`, `apps/omher/src/threads/threads.css`)
-
-- **omher: a working terminal row's spinner no longer flickers off during a quiet pause.** A TERMINALS row read its
-  program as working only while output had come in the last 2.2 s, so a CLI that went quiet mid-run (a tool call that
-  prints nothing, a model waiting on its first token) dropped its spinner and came back a few seconds later. Output
-  that read as work now holds for 6 s after its last working beat; a key from the person still ends it at once. The
-  collapsed folder's spinner, the split card's working edge and keep-awake follow the same rule. In the chat, the
-  typing bubble stays one element while it moves (the bot's face no longer blinks when the first status line shows or
-  a message is steered in), a re-read mid-turn keeps the live block under the steered message instead of jumping it
-  up, and a picture you sent stays in its bubble through every re-read.
-  (#3349) (`apps/omher/src/sessions/workSignal.ts`, `apps/omher/src/chat/parts/Timeline.tsx`, `apps/omher/src/state/store.ts`)
-
-- **omher: the × ↵ ↓ buttons before a waiting message are gone.** A message held while the bot answers, in a bot
-  chat, a thread or a SESSIONS chat, is now a plain muted bubble and still goes out on its own after the current
-  turn, in order. (#3348) (`apps/omher/src/chat/parts/Bubble.tsx`, `apps/omher/src/state/store.ts`)
-- **omher: terminal rows are named by their conversation, not by the agent.** A TERMINALS row used only as a terminal
-  kept the agent's name ("oh-my-hermes", "Claude Code") for its whole life, because the automatic name only came from
-  chat events. An oh-my-hermes row now takes Hermes' session title from the title its TUI writes into the terminal
-  (OSC 2, `<title> · <state>`; the untitled "Hermes" and other programs' titles name nothing), and a Claude Code or
-  Codex row reads the title the CLI wrote in its own files each time its turn settles. A name the person gave stays
-  first. (`apps/omher/src/sessions/titles.ts`, `apps/omher/src/sessions/sessions.ts`,
-  `apps/omher/e2e/term-auto-title.spec.ts`)
 
 - **TUI: the model can show a read-only panel.** A new `omh_ui` tool takes an A2UI Basic Catalog v1.0 tree
   (`Card`, `Column`, `Row`, `List`, `Divider`, `Text`) and the OMH terminal draws it under the call row, so a
@@ -144,6 +285,83 @@ All notable changes will be documented here.
   the gaps between columns now take the selection highlight with the title, instead of keeping their muted or
   running-blue colours on the selected row; unselected rows are unchanged. Reported and first fixed by @DanRioDev
   in #3347. (`src/tui/session_picker.py`)
+
+- **A long message no longer stalls the gateway for up to a second while OMH picks its route hint.** The
+  `pre_llm_call` hook holds the GIL, so a slow hint stops every chat on the gateway. Two readers redid per-message
+  work once per rule or cue: `_rule_suppressed_by_context` re-ran its message-level checks (office material, long
+  document, media extraction) for each of about 130 rules, and `domain_signals` folded and split the whole message
+  again for each of about 190 cues. Both are now read once per message and shared; no phrase or decision changed.
+  Measured on 2,070 messages (the routing corpus, one profile's real user messages, five long synthetic ones), base
+  `a5ee635a7` against this change, two alternating runs: every route-hint payload, per-rule suppression and domain
+  signal identical; p90 17.1 to 11.0 ms, p99 81.7 to 29.3 ms; the real relayed messages over 15,000 characters went
+  from 1,025 / 951 / 665 / 640 / 632 ms to 678 / 564 / 190 / 174 / 167 ms. Still slow and not changed here: an
+  unfenced 40,000-character log takes about 2.8 s in `dag_ulw_cues._trails_off`, which re-reads the message from each
+  clause break. (`src/plugin_bundle/omh/awareness.py`, `src/plugin_bundle/omh/domain_signals.py`,
+  `tests/test_route_hint_long_message.py`)
+
+- **A long log pasted without a fence no longer holds the gateway for seconds while OMH reads it for a trailing
+  remark.** `dag_ulw_cues._trails_off` looks for the shortest run of clauses that reads as an English request, then
+  reads what follows it. It tried every clause break in turn and ran the request regexes over the text up to each
+  one, so the work grew with the square of the number of breaks: about 2.7 s for a 40,000-character log, in the
+  `pre_llm_call` hook that holds the GIL. A head that reads as a request still reads as one with more clauses after
+  it (no cue regex there is anchored at the end), so text that is no request is now read once, and the shortest head
+  is found by bisecting the breaks. Measured over 7,825 inputs (the routing corpus, one profile's real user messages,
+  long synthetic logs, and each short message cut at its first breaks): every answer equal to the clause-by-clause
+  reading, and none where a head reads as a request but the whole does not; the three 40,000-character logs that
+  read as requests went from 2,727 / 2,713 / 2,706 ms to 6.5 ms each, all inputs together from 8,313 ms to 106 ms.
+  (`src/plugin_bundle/omh/dag_ulw_cues.py`, `tests/test_trails_off_long_log.py`)
+
+- **Tool hooks: a long terminal command and a long diff no longer pay a lexer pass and three width passes.**
+  `_names_grant_change` tokenized a whole command with `shlex` and then asked `_names_store` about every
+  token, so a 50 KB heredoc body -- thousands of `echo`, `&&` and argument tokens -- spent about 80% of
+  `pre_tool_call` in the lexer (48,240 `shlex.read_token` calls per 8 calls). `pad_diff_lines` measured
+  every line's cell width three times (band, painted widths, padding), which was 20,072 `_cell_width`
+  calls and 972,272 `ord` calls per 8 diffs. Both now carry a necessary-condition mark first: a command
+  whose text, with the quotes and backslashes the lexer takes off, holds no store name, grant group or
+  glob mark is refused no path at all and never reaches the lexer, and a token without such a mark is
+  never measured; a line is measured once and the width is reused. A mark that is present is judged by
+  the same code as before, so no refusal changed. `pre_tool_call` on a 50 KB heredoc: 12.787 -> 3.261 ms
+  median (p99 13.721 -> 3.750), on 5 KB 2.048 -> 1.008 ms, on 500 KB 105.147 -> 11.704 ms; a 50 KB diff
+  through `transform_tool_result`: 4.893 -> 2.868 ms median, on 500 KB 22.325 -> 2.763 ms. Measured in
+  alternating base/head/head/base rounds of 15 calls each in fresh processes. 3,042 commands and 95 diff
+  texts, including the quoting spellings `pr_deliv''ery` and `capability''-policy`, answer identically on
+  both sides (0 differences across 15 outputs).
+  (`src/plugin_bundle/omh/pr_delivery_gate.py`, `src/plugin_bundle/omh/hooks/diff_presentation.py`,
+  `tests/test_tool_hook_large_input.py`)
+
+- **A route hint no longer recompiles its whole pattern set on every turn.** The opening-name read
+  (`_opens_with_a_report_on_a_name`) built a regex per workflow name, `_starts_with_direct_workflow_alias` and
+  `_starts_with_invocation_alias` one per alias, and `domain_signals._contains_cue_phrase` one per cue, on every
+  call. One turn writes 541 to 643 distinct patterns, more than the `re` module's own cache holds, so each turn
+  evicted the previous turn's and compiled them all again -- inside `pre_llm_call`, which holds the GIL, and on a
+  19-character message as much as on a 26,000-character one. Each pattern is now compiled once per process
+  (`lru_cache`), and the module-level patterns are compiled at import. Every decision is byte-identical: base and
+  head agree on all 2,082 and 2,083 messages of the routing corpus, the profile's real messages and synthetic long
+  ones (full hint payload, per-rule suppression under four flag combinations, three domain-signal reads), 0 diffs in
+  two alternating runs. Measured in new processes, same input, base/head alternating twice, load averages 1.74 1.64
+  2.03: a 19-character message 8.7 ms to 0.8 ms (both rounds), a 40,563-character pasted traceback 19.8/19.3 ms to
+  11.0/11.5 ms, a 24,000-character request 100.1/102.5 ms to 91.9/94.2 ms, a 25,800-character request 132.5/135.1 ms
+  to 123.6/127.8 ms, a 10,000-character request unchanged (92.9/89.8 ms against 91.4/92.5 ms). Over the whole
+  corpus the median first call fell from 7.95/7.98 ms to 0.75 ms and the 90th percentile from 10.35/10.74 ms to
+  3.57/3.55 ms; the 99th percentile (21.44/22.14 ms against 28.18/29.55 ms) and the longest messages (181.4/190.9 ms
+  against 187.2/195.4 ms) are dominated by per-character matching, which this change does not touch.
+  (`src/plugin_bundle/omh/awareness.py`, `src/plugin_bundle/omh/domain_signals.py`)
+
+- **omh: a turn's read of the runtime journal and the executor-progress logs no longer parses state it never uses.**
+  `read_omh_status` projects at most `limit` runs and still parsed every row of `runtime/journal/events.jsonl` and
+  `external_effect_receipts.jsonl`, and the progress projection kept one row per log and parsed both logs whole to take
+  the newest matching row, so the cost of a turn's read grew with every run and every turn the state kept. The journal
+  is now scanned in 1 MB chunks and only the rows whose encoded `run_id` is one of the selected runs are parsed
+  (`_read_jsonl_for_runs`; a run id that is not a plain token falls back to the whole read), and the progress projection
+  takes the last valid row from the tail of the file (`_last_valid_jsonl_row`), leaving the HUD path's existing
+  `MAX_HUD_METADATA_BYTES` bound alone. On a synthesized `OMH_HOME` measured in fresh processes, alternating base and
+  head twice: `read_omh_status` median at a 10 MB journal 54.1 → 26.6 ms and 58.3 → 18.1 ms, at 100 MB 798 → 276 ms
+  and 859 → 181 ms; the worst `read_omh_activity` at 5 MB of progress events per binding 1073.7 → 4.7 ms and
+  1146.3 → 4.5 ms. A 0 MB journal is unchanged (0.96 → 1.01 ms). Bytes read are unchanged; the cost removed is the
+  parse. The projection is identical: eight synthesized state variants (journal sizes, progress sizes, run counts, an
+  empty home) dumped `read_omh_status` at limits 1/3/5/20 and `read_omh_activity` at limit 3 and compared base against
+  head with zero differences. (`src/plugin_bundle/omh/runtime_reader.py`,
+  `tests/test_runtime_reader_bounded_state_read.py`, `tests/test_runtime_reader_history_scaling.py`)
 
 ## 5.0.2 - 2026-12-01
 

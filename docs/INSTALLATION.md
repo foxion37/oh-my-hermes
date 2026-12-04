@@ -1123,7 +1123,8 @@ wake pipe on real Windows pipes.
   blossom clusters and falling petals; aurora deep teal with ribbons of
   scattered tiles; ember a dark warm brown with a flame flickering in a
   warm glow and rising embers; kanagawa-wave deep sumi-ink with rolling ocean
-  swell ribbons and sea spray sparkles; gold a sun in a breathing glow; violet
+  swell ribbons and sea spray sparkles; desktop-navy Hermes Desktop's navy with
+  one thin line that runs from blue through red to yellow, as under that app's composer, and a light going along it; gold a sun in a breathing glow; violet
   pastel jellyfish with pulsing bells; graphite a cloud raining into a
   rippling puddle. A terminal with a
   light background gets each look's pale ground instead.
@@ -1549,7 +1550,7 @@ Esc closes it):
 | Ctrl+R, Ctrl+D | In the `/sessions` list, rename or delete the highlighted session: Ctrl+R makes the search box (the list's last row on a short terminal) its title (Enter renames it, Esc cancels, an empty title is refused); Ctrl+D asks on the row and a second Ctrl+D deletes it, any other key keeps it; the session you are in is not deleted, and what Hermes refuses is said on the row |
 | ↑ / ↓, Enter, Esc, ←, q, Ctrl+C | In the agent list, move, show the highlighted agent's session on the main screen (its log where Hermes cannot show it; on main, back to main's session), or go back; any other key does nothing there |
 | x, s | In the agent list, on an agent: x twice interrupts it; s steers it with the next line you send (Esc cancels) |
-| ↑ / ↓ or a click, Enter, Esc | In the `/theme` picker, preview a launch look (spectrum, violet, gold, graphite, sakura, moonlit, aurora, ember, kanagawa-wave) on the logo, the card and the chrome, keep it, or put the one in use back; `/theme <look>` keeps one at once |
+| ↑ / ↓ or a click, Enter, Esc | In the `/theme` picker, preview a launch look (spectrum, violet, gold, graphite, sakura, moonlit, aurora, ember, kanagawa-wave, desktop-navy) on the logo, the card and the chrome, keep it, or put the one in use back; `/theme <look>` keeps one at once |
 | Click | On a row of the agent list, shows that agent's session as Enter does (on main, leaves the list and goes back to main's session) |
 | Enter, Esc | In a subagent's session on the main screen, Enter sends what you typed to that agent (a steer while it runs; after it ended, a turn that continues it where Hermes can); Esc goes back to main; slash commands, `!` lines and images stay in the composer |
 | ← / →, q or Esc | In an agent's log, show the agent before or after, or go back; the pager's keys scroll it |
@@ -1917,6 +1918,18 @@ command prints opens a pager; a pager opens only when you ask for one
 (`/history`, `/keys`, `/logs`, `/dag`, `/bots`, an agent's log), and output that arrives while
 one is open is in the transcript when you leave it.
 
+If Hermes paused a session after losing a turn in a gateway restart, open it and
+run `/queue`. The section **Held by Hermes** shows which prompts are queued and
+which turn was lost. Use `/queue cancel N` for any queued input you don't want
+to run, then `/queue discard N` for the lost turn, using the numbers shown for
+those entries (lines queued in this terminal are listed apart, with their own
+numbers, and are edited with the Up key). A cancel that arrives just as Hermes
+starts that input stops it. Discarding does not replay the lost turn, but it can
+let the remaining queued inputs run. New prompts stay in your draft while the
+queue is paused. Retry a blocked `/model` switch after settling the lost turn.
+To delete the session, clear its pending inputs, switch away, then use Ctrl+D
+twice on its row in `/sessions`.
+
 Slash commands the OMH TUI runs itself: `/help` (which also lists, in Hermes'
 words, any skill whose name a built-in command takes, such as Hermes' own
 `plan`, and which runs as `/skill <name>`; that is no notice at the start),
@@ -2194,15 +2207,17 @@ The OMH TUI opens with the theme `omh theme use` saved under the OMH home
 (see [TUI Themes](#tui-themes)); `/theme <name>` switches the open session only.
 
 A fresh session's launch draws the block logo, the banner's title and a
-launch card in one of nine launch looks: `spectrum` (the logo swept through
+launch card in one of ten launch looks: `spectrum` (the logo swept through
 the tool kind hues, a box per section, soft violet labels and rails, the
 default), `violet` (one box),
 `gold` (one box in two columns), `graphite` (grey and white with turquoise
 hyphens, a rule above and below), `sakura` (pastel pink, sky blue and cream,
 one box), `moonlit` (moonlight yellow and silver over navy, a rule above and
 below), `aurora` (emerald and teal into violet, a box per section), `ember`
-(amber through orange to crimson, one box in two columns) or `kanagawa-wave`
-(indigo, spring teal and violet over sumi-ink, rules without side edges). The look also
+(amber through orange to crimson, one box in two columns), `kanagawa-wave`
+(indigo, spring teal and violet over sumi-ink, rules without side edges) or
+`desktop-navy` (Hermes Desktop's white and electric blue over its navy, rules
+without side edges). The look also
 tints the chrome: the composer's rules and the frames drawn like them take
 its card-edge colour, and a tool call's rail and the working row's spinner
 its label colour (a failed or denied call's rail stays red), as do a sent
@@ -2437,8 +2452,39 @@ the bundle carries its files, and `plugin_enabled` for local Hermes config;
 neither check proves Desktop copied, enabled or mounted the half. Rescan in
 Desktop (Capabilities -> Plugins -> Rescan, or restart the app), inspect the
 Plugins page, and verify the pane/backend in that runtime before reporting
-it ready. The pane always draws the same five sections in the same order, each
-with an empty line when it has nothing to say: USAGE (the focused chat's
+it ready. In Desktop's redesigned shell the pane is a tab of the right side panel
+and takes that shell's fonts, hairlines and colours; in the classic shell it keeps
+its own look. On a Desktop whose plugin SDK has the routes, sidebar nav and
+session row areas, the half also adds a DAG page (a rail entry named DAG) and a
+chip on chat rows; an older Desktop gets the pane and the status item alone.
+The page lists the dag-ulw runs of every chat, live ones first, from
+`/api/plugins/omh/runs`, and shows the picked run from `/api/plugins/omh/run`:
+its goal, state, counts, verdict and criteria, its graph as the pane draws it,
+and for a picked node its role, model and provider, every attempt, what it is
+parked on, its handoff text, the pull requests it named (only an `https:`
+address is a link, opened through the app's external-link call) and a button
+into the child's chat. A chat with a live run shows that run's done/total on
+its row, and pressing the chip opens the page on that run; the pane's DAG head
+links to the page too. The list and the rows share one read, every 5 seconds
+and every 2 while a run is moving, and none while the window is hidden. On a
+Hermes with the plugin event API, `omh_dag` tells the connected Desktop windows
+when it wrote a run (`plugin.omh.dag.changed`, identifiers only), and the pane
+and the page read again at once; after the first such event the page's own
+timer is every 15 seconds. The pane always draws the same five sections, each
+with an empty line when it has nothing to say. In the classic shell they come
+in the OMH TUI's order (usage, catches, plan, DAG, agents) and in its look. In
+the redesigned shell the order is DAG, agents, plan, caught, usage, so the run
+and what failed in it are the first screen and the cost the last line: usage
+starts folded to one line (tokens and cost) and the DAG's figures and stats
+start off until the View menu turns them on. There the pane is text on the
+panel's own surface, with sentence-case labels in the app's face, no filled
+card, pill or emoji tile, and three inks (the app's text, its brand for what
+runs now, its error ink for what failed). A chat row's chip leads with the
+failed count when the run has failed nodes. Each shell keeps its own View
+choices. In both shells a model's name is led by the mark of the company
+behind it where one is known (Lobe Icons' static SVG paths, MIT License,
+https://github.com/lobehub/lobe-icons), drawn in the text's colour. The
+sections: USAGE (the focused chat's
 figures: what Hermes recorded for the chat, or the gateway's live
 `session.stats` counters where they count more, or the status bar's stream
 where neither has any), CATCHES (what OMH caught earlier in the session), PLAN
@@ -2451,7 +2497,9 @@ name and time; hovering any part opens a card with its nodes, clocks, waits,
 idle time and layers; a
 subagent the run did not orchestrate is a row under Outside DAG, below the
 cards and out of their edges) and AGENTS (a row for each subagent the DAG does not draw, up to six and then
-a count of the rest, beside the routes OMH dispatched). Each section folds, and the folds are kept in the app's local
+a count of the rest, beside the routes OMH dispatched; a subagent Hermes started itself has its route written in
+full and, while it runs, its tokens where a dispatched route has its clock, since the app's composer already
+ticks one for it). Each section folds, and the folds are kept in the app's local
 storage. The DAG section follows the focused chat: a pane that names its chat
 does not draw a fanout whose record names another chat as its origin, draws
 one that names this chat as this chat's, and draws one with no recorded origin
@@ -4105,7 +4153,7 @@ same write.
 
 ### TUI Themes
 
-OMH ships five palettes for the OMH TUI. They are part of the package, so
+OMH ships six palettes for the OMH TUI. They are part of the package, so
 switching is instant and offline, and nothing is installed into Hermes.
 
 | Theme | Skin name | Look |
@@ -4115,6 +4163,7 @@ switching is instant and offline, and nothing is installed into Hermes.
 | `crimson` | `omh-crimson` | Ember red-orange on deep crimson. |
 | `mono` | `omh-mono` | Neutral grayscale with white accents. |
 | `kanagawa` | `omh-kanagawa` | Kanagawa Wave: indigo, warm ivory, muted blue and violet. |
+| `desktop` | `omh-desktop` | Hermes Desktop: white and electric blue on deep navy. |
 
 ```sh
 omh theme                    # arrow-key picker with a live colour preview

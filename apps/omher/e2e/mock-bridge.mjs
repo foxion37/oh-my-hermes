@@ -88,8 +88,8 @@
 // will wake the sender: `wake: false`), mock.botDeliver {delivery_id} (the message reaches `to`'s Bot Chat:
 // `bot.incoming`, then `to`'s turn starts and runs until mock.botAnswer), mock.botAnswer {delivery_id, reply?, status?,
 // reason?} (`to` answers and its turn ends; `from` wakes: `bot.reply`, then its follow-up turn), mock.processDone {bot,
-// state?, exit?, count?, failed?} (background processes of `bot` finished, one or a batch: `process.done` with the
-// line's id, then the turn it wakes). Each also writes the rows chat.open reads back (`kind` bot_ask / bot_reply /
+// state?, exit?, count?, failed?, quiet?} (background processes of `bot` finished, one or a batch: `process.done` with the
+// line's id, then the turn it wakes; `quiet`: that turn answers only `[SILENT]` and ends `quiet`). Each also writes the rows chat.open reads back (`kind` bot_ask / bot_reply /
 // bot_in / process_done), as the bridge's chat_messages makes them.
 // Kanban items (BOUNDARY rule 74): kanban.list / kanban.show answer the shapes the bridge makes of Hermes v0.23.5's
 // `kanban list|show --json` (bridge/tests/fixtures/kanban-v0235, through kanban_task / kanban_show), for `kami`; the
@@ -700,6 +700,35 @@ let asked;
 let threadHistory = new Map(); // thread id -> its messages (as thread.open returns them)
 let prStates = new Map(); // "<owner>/<repo>#<n>" -> {state, checks, head?} (what `gh` would say; mock.prs)
 let threadsShown = new Set(); // bots whose threads the app read (thread.list): their main-chat turns carry the note
+// bot -> the person's input the running main-chat turn answers (the bridge's split_asked): {text, id?, input?}, the
+// message that started the turn or a steer Hermes took; quoted on the split tasks that turn opens
+let lastAsked = {};
+let askedWaiting = {}; // bot -> the person's messages queued behind a running main-chat turn, in order
+// The bridge's split task text (split_task_text / split_task_shown): the task reaches its thread marked as the bot's.
+const SPLIT_HEAD = "[omher split]";
+const SPLIT_ASKED = "[omher] Handed over from the main chat. The user's own words there: ";
+const splitText = (task, asked) => `${SPLIT_HEAD}\n${task}` + (asked ? `\n\n${SPLIT_ASKED}"${asked}"` : "");
+function splitShown(text) {
+  if (typeof text !== "string" || !text.startsWith(`${SPLIT_HEAD}\n`)) return null;
+  const body = text.slice(SPLIT_HEAD.length + 1);
+  const at = body.lastIndexOf(`\n\n${SPLIT_ASKED}"`);
+  const asked = at >= 0 && body.endsWith('"') ? body.slice(at + SPLIT_ASKED.length + 3, -1) : "";
+  const task = (at >= 0 && asked ? body.slice(0, at) : body).trim();
+  return task ? { task, ...(asked ? { asked } : {}) } : null;
+}
+/** A thread's saved rows as the bridge reads them back (chat_messages): only in a thread the bot opened (omher's
+ *  record, `f.split`) is its first user row the bot's `split_task` card, with the ids that record holds; anywhere
+ *  else the same words stay the person's message. */
+const threadRows = (rows, f) => {
+  const first = f?.split ? rows.find((m) => m.role === "user") : undefined;
+  return rows.map((m) => {
+    const task = m === first ? splitShown(m.text) : null;
+    if (!task) return m;
+    const a = f.asked ?? {};
+    const extra = { ...(a.id ? { asked_id: a.id } : {}), ...(a.input ? { asked_input: a.input } : {}), ...(f.parent ? { parent: f.parent } : {}) };
+    return { id: m.id, role: "user", text: "", ts: m.ts, kind: "split_task", split_task: { ...task, ...extra } };
+  });
+};
 let answers = {}; // bot -> recorded answers for its next main-chat turns (mock.answer)
 let botDeliveries = new Map(); // rule 59: delivery id -> { from, to, message, expecting, card (its history row) }
 // Bots that have no Bot Chat yet (mock.noBotChat): chat.open with existing_only answers not_found for them.
@@ -786,6 +815,8 @@ let linearMcp;
 // holds that bot's next apps.list answer until mock.appsRelease {bot}, so a test decides when a reload lands.
 let appState, appsNext, appsDelay, appsHold;
 let pluginsListMode; // mock.pluginsList: { ms, code, line }
+let catalogFail; // mock.catalogFail: how many plugins.catalog reads fail next (unavailable)
+let mediaFail; // mock.mediaFail: how many media.read reads fail next (unavailable)
 const APPS_RUN_MS = 300;
 const APP_CATALOG = [
   { name: "asana", description: "Asana tasks, projects and goals.", auth: "oauth", asks: ["ASANA_CLIENT_ID", "ASANA_CLIENT_SECRET"], terminal: true, device: false },
@@ -1150,6 +1181,8 @@ function reset() {
   threadHistory = new Map();
   prStates = new Map();
   threadsShown = new Set();
+  lastAsked = {};
+  askedWaiting = {};
   answers = {};
   botDeliveries = new Map();
   folders = new Map(); // folder chat id -> { bot, cwd, open }; a thread also has thread, title, started, archived
@@ -1197,6 +1230,8 @@ function reset() {
   appsNext = {};
   appsDelay = {};
   pluginsListMode = { ms: 0, code: "", line: "" };
+  catalogFail = 0;
+  mediaFail = 0;
   appsHold = new Map(); // bot -> { arrived, release }: its next apps.list waits for mock.appsRelease
   computerState = COMPUTER_READY();
   computerBots = new Map(); // bot -> "on" | "off" | "unknown" (absent: off)
@@ -1759,10 +1794,12 @@ const OPS = {
       folders.set(thread, { bot: b.name, cwd: p.cwd ?? "/home/me", open: true, thread: true, title: p.title?.trim() ?? "", started: now(), archived: false,
         key: typeof p.key === "string" ? `${b.name}:${p.key}` : null });
       threadHistory.set(thread, []);
-      setTimeout(() => broadcast({ event: "thread.added", bot: b.name, thread, title: p.title?.trim() ?? "" }), 0);
+      // a split thread is announced by thread.split, after its task went (the bridge's announce=False)
+      if (!p.split) setTimeout(() => broadcast({ event: "thread.added", bot: b.name, thread, title: p.title?.trim() ?? "" }), 0);
+      else folders.get(thread).split = true;
     }
     const f = folders.get(thread);
-    return { thread, title: f.title, cwd: f.cwd, started_at: f.started, running: false, needs: false, message_count: 0, preview: "",
+    return { thread, title: f.title, cwd: f.cwd, started_at: f.started, running: false, needs: false, message_count: 0, preview: "", split: !!f.split,
       ...threadModel(b.name, f) };
   },
   "thread.list": (p) => {
@@ -1772,8 +1809,12 @@ const OPS = {
       .filter(([, f]) => f.thread && f.bot === b.name && !f.archived)
       .map(([thread, f]) => ({ thread, title: f.title, cwd: f.listedCwd ?? f.cwd, started_at: f.started, running: Boolean(turns[folderTurnKey(b.name, thread)]),
         needs: [...pending.values()].some((w) => w.bot === folderTurnKey(b.name, thread)), message_count: threadHistory.get(thread)?.length ?? 0,
-        // as Hermes' session.list: the session's first user message
-        preview: threadHistory.get(thread)?.find((m) => m.role === "user")?.text ?? "" }))
+        // as Hermes' session.list: the session's first user message; the bridge takes the split head off it
+        ...(() => {
+          const first = threadHistory.get(thread)?.find((m) => m.role === "user")?.text ?? "";
+          // omher's record says the bot opened it; the words of the row never do
+          return { preview: f.split && first.startsWith(SPLIT_HEAD) ? first.slice(SPLIT_HEAD.length).trim().slice(0, 120) : first, split: !!f.split };
+        })() }))
       .sort((x, y) => y.started_at - x.started_at);
     return { threads };
   },
@@ -1789,7 +1830,8 @@ const OPS = {
     const f = needThread(p, b);
     const key = folderTurnKey(b.name, p.thread);
     return { thread: p.thread, session_id: p.thread, title: f.title, cwd: f.cwd,
-      messages: [...(threadHistory.get(p.thread) ?? []), ...(lostQueue.get(key) ?? []).map((q) => ({ id: q.id, role: "user", text: q.text, ts: q.ts, queued: true }))],
+      messages: [...threadRows(threadHistory.get(p.thread) ?? [], f), ...(lostQueue.get(key) ?? []).map((q) => ({ id: q.id, role: "user", text: q.text, ts: q.ts, queued: true }))],
+      split: !!f.split,
       lost: lostTurns.get(key) ?? [],
       running: Boolean(turns[key]), ...threadModel(b.name, f) };
   },
@@ -1888,7 +1930,7 @@ const OPS = {
       }
       // a message the app held (steer queue, `queued`) waits behind a still-running turn, as Hermes' own FIFO does
       if (turns[key]) (queues[key] ??= []).push(text);
-      else startTurn(key, text, f);
+      else startTurn(key, splitShown(text)?.task ?? text, f);
       return { input_id };
     }
     // behind a turn Hermes lost: kept in Hermes' queue (not the transcript), nothing runs, the reply says so
@@ -1898,9 +1940,17 @@ const OPS = {
       lostQueue.set(b.name, q);
       return { input_id, paused: true };
     }
-    history[b.name].push({ id: nextId("u"), role: "user", text, ts: now(), ...(reply_to ? { reply_to } : {}) });
-    if (turns[b.name]) (queues[b.name] ??= []).push(text);
-    else startTurn(b.name, text);
+    const rowId = nextId("u");
+    history[b.name].push({ id: rowId, role: "user", text, ts: now(), ...(reply_to ? { reply_to } : {}) });
+    // the bridge's split_asked: the words, Hermes' row id and the input id, for the turn that answers this message
+    const said = !text.trimStart().startsWith("/") ? { text: text.trim(), id: rowId, input: input_id } : null;
+    if (turns[b.name]) {
+      (queues[b.name] ??= []).push(text);
+      (askedWaiting[b.name] ??= []).push(said);
+    } else {
+      lastAsked[b.name] = said;
+      startTurn(b.name, text);
+    }
     return { input_id };
   },
   // Hermes' session.steer on the main chat or a folder chat / thread the bridge made (any other id: not_found):
@@ -1911,6 +1961,8 @@ const OPS = {
     const key = p.session !== undefined ? (needFolder(p, b), folderTurnKey(b.name, p.session)) : b.name;
     if (!turns[key] || steerMode.get(b.name) === "reject") return { status: "rejected" };
     steers.push({ bot: b.name, text, ...(p.session !== undefined ? { session: p.session } : {}) });
+    // a steer Hermes took in the main chat: the threads that turn opens from now quote its words (no saved row yet)
+    if (p.session === undefined) lastAsked[b.name] = { text: text.trim() };
     return { status: "queued" };
   },
   // a /usage or /status typed mid-turn: its answer at once, as a note beside the running turn (rule 48)
@@ -2268,6 +2320,10 @@ const OPS = {
   "media.read": (p) => {
     const b = needBot(p);
     const path = needStr(p, "path");
+    if (mediaFail > 0) {
+      mediaFail -= 1;
+      throw new OpError("unavailable", "the bridge could not read the file just now");
+    }
     // the bot's main chat and its threads (as the bridge's media_named reads them)
     const said = (rows) => (rows ?? []).some((m) => m.role === "assistant" && mediaLines(m.text).includes(path));
     const named = said(history[b.name]) || [...folders.entries()].some(([id, f]) => f.thread && f.bot === b.name && said(threadHistory.get(id)));
@@ -2397,6 +2453,10 @@ const OPS = {
   },
   "plugins.catalog": (p) => {
     needBot(p);
+    if (catalogFail > 0) {
+      catalogFail -= 1;
+      throw new OpError("unavailable", "the catalog cache could not be read");
+    }
     const q = typeof p.query === "string" ? p.query.trim().toLowerCase() : "";
     const category = p.category || "";
     if ((p.query !== undefined && typeof p.query !== "string") || (category && !CATALOG_CATEGORIES.includes(category)))
@@ -2920,6 +2980,14 @@ const OPS = {
     hold?.release();
     return { arrived: !!hold?.arrived };
   },
+  "mock.mediaFail": (p) => {
+    mediaFail = Number(p.n) || 0;
+    return {};
+  },
+  "mock.catalogFail": (p) => {
+    catalogFail = Number(p.n) || 0;
+    return {};
+  },
   "mock.pluginsList": (p) => {
     pluginsListMode = { ms: Number(p.ms) || 0, code: typeof p.code === "string" ? p.code : "", line: typeof p.line === "string" ? p.line : "" };
     return {};
@@ -3211,16 +3279,23 @@ const OPS = {
       : { state, ...(typeof p.exit === "number" ? { exit: p.exit } : state === "ok" ? { exit: 0 } : {}) };
     // the bridge gives the live line the id the chat read back has (a digest of Hermes' identity of the completion)
     const id = nextId("procdone");
-    history[b].push({ id, role: "assistant", text: "", ts: now(), kind: "process_done", process_done: done });
+    // `quiet`: the turn it opens answers only Hermes' silence token (already reported), as the bridge reads it back
+    const quiet = p.quiet === true;
+    history[b].push({ id, role: "assistant", text: "", ts: now(), kind: "process_done", process_done: quiet ? { ...done, quiet: true } : done });
     ev(b, "process.done", { id, ...done });
     turns[b] = { timers: [], text: "" };
     bots[b].running = true;
     ev(b, "bot.status", { status: bots[b].status, running: true });
     ev(b, "turn.start");
-    schedule(b, [
-      [300, () => say(b, state === "ok" ? "The build finished." : "The build did not finish.")],
-      [400, () => endTurn(b, "done")],
-    ]);
+    schedule(b, quiet
+      ? [
+          [200, () => ev(b, "delta", { text: "[SILENT]" })],
+          [300, () => endTurn(b, "done", { quiet: true })],
+        ]
+      : [
+          [300, () => say(b, state === "ok" ? "The build finished." : "The build did not finish.")],
+          [400, () => endTurn(b, "done")],
+        ]);
     return {};
   },
   "mock.ask": (p) => {
@@ -3299,7 +3374,7 @@ function schedule(bot, steps) {
   }
 }
 
-function endTurn(bot, outcome, { drop = false } = {}) {
+function endTurn(bot, outcome, { drop = false, quiet = false } = {}) {
   const t = turns[bot];
   if (!t) return;
   t.timers.forEach(clearTimeout);
@@ -3307,10 +3382,11 @@ function endTurn(bot, outcome, { drop = false } = {}) {
   delete turns[bot];
   if (bots[bot]) bots[bot].running = false;
   if (drop) queues[bot] = [];
-  ev(bot, "turn.end", { outcome });
+  ev(bot, "turn.end", { outcome, ...(quiet ? { quiet: true } : {}) });
   ev(bot, "bot.status", { status: bots[bot]?.status, running: false });
   const next = queues[bot]?.shift();
   const [, session] = bot.split("\u0000");
+  if (next !== undefined && session === undefined && bots[bot]) lastAsked[bot] = askedWaiting[bot]?.shift() ?? null;
   if (next !== undefined) setTimeout(() => startTurn(bot, next, session !== undefined ? folders.get(session) : undefined), 50);
 }
 
@@ -3335,6 +3411,7 @@ function startTurn(bot, text, folder) {
     ev(bot, "turn.start");
     if (manual.has(bot.split("\u0000")[0])) return;
     if (text.startsWith("/approve")) return scriptApproval(bot);
+    if (text.startsWith("/delegate")) return scriptDelegate(bot); // a fan-out in a thread or a folder chat
     return schedule(bot, [
       ...tool(bot, "f-tool-1", "terminal", `ls ${folder.cwd}`, 80, 300),
       [360, () => say(bot, `(mock oh-my-hermes) Working in ${folder.cwd}: ${text}`)],
@@ -3352,6 +3429,7 @@ function startTurn(bot, text, folder) {
   if (text.startsWith("/diff")) return scriptDiff(bot);
   if (text.startsWith("/failmany")) return scriptFailMany(bot);
   if (text.startsWith("/fail")) return scriptFail(bot);
+  if (text.startsWith("/steps")) return scriptSteps(bot);
   if (peerAsk(text)) return scriptPeer(bot, text);
   scriptNormal(bot, text);
 }
@@ -3412,7 +3490,7 @@ function splitBlocks(text) {
     } else keep.push(...lines.slice(i, j + 1));
     i = j;
   }
-  return { creates: creates.slice(0, 3), route: creates.length ? null : route, shown: keep.join("\n").replace(/\n{3,}/g, "\n\n").trim() };
+  return { creates, route: creates.length ? null : route, shown: keep.join("\n").replace(/\n{3,}/g, "\n\n").trim() };
 }
 
 // A recorded answer (mock.answer) for a main-chat turn: streamed as written (blocks and all, as Hermes streams it),
@@ -3435,10 +3513,17 @@ function scriptRecorded(bot, text) {
           const f = folders.get(route.thread);
           if (f && f.thread && !f.archived && f.bot === bot) ev(bot, "thread.route", { thread: route.thread, title: f.title, message: id });
         }
+        // as the bridge's _split_effects: the task goes first (marked as the bot's, with the person's words), then
+        // thread.split; past three blocks a turn opens nothing more and says so (thread.split_failed stage limit)
+        const said = lastAsked[bot] ?? null;
+        const asked = said?.text ?? "";
         creates.forEach((c, n) => {
-          const made = OPS["thread.create"]({ bot, title: c.title, key: `split-${id}-${n}` });
-          ev(bot, "thread.split", { thread: made.thread, title: made.title || c.title, message: id });
-          OPS["chat.send"]({ bot, session: made.thread, text: c.task });
+          if (n >= 3) return ev(bot, "thread.split_failed", { title: c.title, message: id, stage: "limit", error: "" });
+          const made = OPS["thread.create.now"]({ bot, title: c.title, key: `split-${id}-${n}`, split: true });
+          // omher's record of the thread: the message its task quotes and the main chat it came from
+          Object.assign(folders.get(made.thread), { asked: said ? { id: said.id, input: said.input } : {}, parent: `main-${bot}` });
+          OPS["chat.send"]({ bot, session: made.thread, text: splitText(c.task, asked) });
+          ev(bot, "thread.split", { thread: made.thread, title: made.title || c.title, message: id, task: c.task, ...(asked ? { asked } : {}) });
         });
         endTurn(bot, "done");
       },
@@ -3503,12 +3588,20 @@ const SHOT_ORANGE =
 // BROWSER_CDP_METHOD.
 const LABEL_MAX = 60;
 const CDP_METHOD = /^[A-Z][A-Za-z]{0,39}\.[a-z][A-Za-z]{0,59}$/;
+function commentLabel(code) {
+  const first = (String(code ?? "").trimStart().split(/\r?\n/)[0] ?? "").trim();
+  if (!first.startsWith("#") || first.startsWith("#!")) return "";
+  const text = first.replace(/^#+/, "").split(/\s+/).join(" ").replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, "").trim();
+  return text.length <= LABEL_MAX ? text : `${text.slice(0, LABEL_MAX - 1).trimEnd()}…`;
+}
 function bridgeStep(name, args) {
-  if (name === "browser_exec") {
-    const first = (String(args.code ?? "").trimStart().split(/\r?\n/)[0] ?? "").trim();
-    if (!first.startsWith("#") || first.startsWith("#!")) return { detail: "" };
-    const text = first.replace(/^#+/, "").split(/\s+/).join(" ").replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, "").trim();
-    return { detail: text.length <= LABEL_MAX ? text : `${text.slice(0, LABEL_MAX - 1).trimEnd()}…` };
+  if (name === "browser_exec") return { detail: commentLabel(args.code) };
+  // a terminal call: the command on one line, clipped to 160 (omher_bridge.tool_detail), and its `# comment` as the
+  // step's `label` (the same rule as a browser_exec label) when it starts with one
+  if (name === "terminal") {
+    const line = String(args.command ?? "").split(/\s+/).join(" ").trim();
+    const label = commentLabel(args.command);
+    return { detail: line.length <= 160 ? line : `${line.slice(0, 159)}…`, ...(label ? { label } : {}) };
   }
   if (name === "browser_cdp") return { detail: typeof args.method === "string" && CDP_METHOD.test(args.method) ? args.method : "" };
   if (name === "browser_dialog" || name === "browser_vault") return { detail: "", action: args.action };
@@ -3578,6 +3671,53 @@ function scriptFail(bot) {
   ]);
 }
 
+// `/steps`: a long working turn as Hermes sends it (P0-1/P0-2): terminal calls whose commands start with a `# comment`
+// (the bridge's `label`) and some without, a run of quick reads, a parallel batch whose ends arrive together (each end
+// carries Hermes' own duration, `ms`), a failed command the turn carries on after, and a skill. `/steps live` stops
+// before the end, with a command still running.
+function scriptSteps(bot) {
+  const live = /\blive\b/.test(turns[bot]?.text ?? "");
+  const calls = [
+    { id: "sp1", name: "skill_view", detail: "vg-code-reel", skill: "vg-code-reel", ms: 300 },
+    { id: "sp2", name: "terminal", args: { command: "# Checking the environment\nW=/Users/me/.hermes/environments/7f3a/workspace; cd $W && node -v" }, ms: 900 },
+    { id: "sp3", name: "terminal", args: { command: "ffmpeg -version | head -1" }, ms: 400 },
+    { id: "sp4", name: "terminal", args: { command: "ls ~/work/videos/grid/capture" }, ms: 300 },
+    { id: "sp5", name: "read_file", detail: "capture/director.mjs", ms: 200, batch: true },
+    { id: "sp6", name: "read_file", detail: "capture/scenes.json", ms: 300, batch: true },
+    { id: "sp7", name: "read_file", detail: "package.json", ms: 100, batch: true },
+    { id: "sp8", name: "terminal", args: { command: "# Making the new project folder\ncp ~/work/videos/grid/capture/*.mjs ./new/" }, ms: 500, ok: false, error: "cp: /Users/me/work/videos/grid/capture/*.mjs: No such file or directory\nexit 1" },
+    { id: "sp9", name: "terminal", args: { command: "cp ~/work/videos/grid/capture/director2.mjs ./new/" }, ms: 200 },
+    { id: "sp10", name: "vision_analyze", detail: "shot-01.png", ms: 1400 },
+    { id: "sp11", name: "terminal", args: { command: "# Trying the capture script\nnode capture/director2.mjs --dry" }, ms: 2000, running: live },
+  ];
+  const steps = [];
+  let at = 80;
+  let inBatch = false;
+  for (const c of calls) {
+    const step = c.args ? bridgeStep(c.name, c.args) : { detail: c.detail };
+    // a parallel batch: its calls start at the same moment and their ends arrive together 600 ms later, each carrying
+    // its own (shorter) duration
+    if (c.batch && !inBatch) inBatch = true;
+    if (!c.batch && inBatch) {
+      inBatch = false;
+      at += 650;
+    }
+    steps.push([at, () => { ev(bot, "tool.start", { tool_id: c.id, name: c.name, ...step }); if (c.skill) ev(bot, "skill", { name: c.skill }); }]);
+    if (c.running) break;
+    const end = () => ev(bot, "tool.end", { tool_id: c.id, name: c.name, ok: c.ok !== false, ms: c.ms, ...(c.error ? { error: c.error } : {}) });
+    if (c.batch) steps.push([at + 600, end]);
+    else {
+      steps.push([at + 50, end]);
+      at += 70;
+    }
+  }
+  if (!live) {
+    steps.push([at + 60, () => say(bot, "The dry run works; the capture script is ready.")]);
+    steps.push([at + 120, () => endTurn(bot, "done")]);
+  }
+  schedule(bot, steps);
+}
+
 // `/failmany`: 22 failed steps, each with its own error: the page keeps the text of the newest 20 only (ERRORS_KEPT)
 function scriptFailMany(bot) {
   const steps = [];
@@ -3590,7 +3730,28 @@ function scriptFailMany(bot) {
   schedule(bot, steps);
 }
 
+// `/delegate many`: a fan-out of eight subagents with no dag. Five return quickly, one fails while the rest still run
+// (the head says so at once), one keeps running and one waits queued: the card opens the failed, queued and running
+// ones and folds the five done into "+5 done".
+function scriptDelegateMany(bot) {
+  const deleg = `deleg_${Math.random().toString(16).slice(2, 10)}`;
+  const models = ["claude-opus-5-5", "gpt-6.1-sol", "gemini-3-pro", "claude-sonnet-5"];
+  const kids = Array.from({ length: 8 }, (_, i) => ({ id: `sm-${i}-${(0x1000 + i).toString(16)}`, goal: `Check part ${i + 1} of the release notes`, model: models[i % models.length] }));
+  const sub = (k, i, state, extra = {}) => ev(bot, "subagent", { id: k.id, index: i, count: kids.length, goal: k.goal, model: k.model, state, ...(state === "queued" ? {} : { delegation: deleg }), ...extra });
+  schedule(bot, [
+    [80, () => ev(bot, "tool.start", { tool_id: "dm1", name: "delegate_task", detail: `${kids[0].goal} (+7 more)` })],
+    [120, () => kids.forEach((k, i) => sub(k, i, "queued"))],
+    [160, () => kids.slice(0, 7).forEach((k, i) => sub(k, i, "running", { tool: "terminal", step: `check part${i + 1}` }))],
+    [220, () => ev(bot, "tool.end", { tool_id: "dm1", name: "delegate_task", ok: true, ms: 140 })],
+    [300, () => kids.slice(0, 5).forEach((k, i) => sub(k, i, "done", { summary: `Part ${i + 1} reads fine.`, seconds: 0.2 }))],
+    [340, () => sub(kids[5], 5, "failed", { summary: "Part 6 links a page that is gone.", seconds: 0.2 })],
+    [500, () => say(bot, "Eight subagents are on it.")],
+    [600, () => endTurn(bot, "done")],
+  ]);
+}
+
 function scriptDelegate(bot) {
+  if (/\bmany\b/.test(turns[bot]?.text ?? "")) return scriptDelegateMany(bot);
   const dag = [
     { run: "codex-coexist-live", node: "t3-doctor" },
     { run: "codex-coexist-live", node: "t5-verify" },
